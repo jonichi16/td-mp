@@ -3,6 +3,13 @@
 	skip_install_trust
 }
 
+(strip_client_forwarding) {
+	header_up -Forwarded
+	header_up -X-Forwarded-Port
+	header_up -X-Forwarded-Prefix
+	header_up -X-Forwarded-Ssl
+}
+
 localhost:8443 {
 	tls internal
 
@@ -11,10 +18,14 @@ localhost:8443 {
 	}
 
 	handle /api/* {
-		reverse_proxy host.docker.internal:{$TANDAAN_BACKEND_PORT}
+		reverse_proxy host.docker.internal:{$TANDAAN_BACKEND_PORT} {
+			import strip_client_forwarding
+		}
 	}
 
 	handle {
-		reverse_proxy host.docker.internal:{$TANDAAN_WEB_PORT}
+		reverse_proxy host.docker.internal:{$TANDAAN_WEB_PORT} {
+			import strip_client_forwarding
+		}
 	}
 }

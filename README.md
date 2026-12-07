@@ -17,7 +17,7 @@ On the first run, copy Caddy’s development CA certificate from the running con
 docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./tandaan-local-ca.crt
 ```
 
-Import the certificate into your browser’s trusted CA store, or your OS trust store if the browser uses it, then reload Tandaan. The `caddy-data` volume keeps the CA stable across restarts. Tandaan’s local public origin for verification and recovery links is `https://localhost:8443`.
+Import the certificate into your browser’s trusted CA store, or your OS trust store if the browser uses it, then reload Tandaan. The `caddy-data` volume keeps the CA stable across restarts. If you set `TANDAAN_HTTPS_PORT`, `pnpm dev` prints the published HTTPS origin and uses it for verification and recovery links.
 
 Open the [Mailpit inbox](http://localhost:8025) to view local mail. The backend uses Mailpit SMTP on `127.0.0.1:1025`. PostgreSQL is on `127.0.0.1:5432` and retains development data in the `postgres-data` volume. To shut down, press Ctrl+C in the `pnpm dev` terminal and run `docker compose stop` to stop the containers while retaining the volumes.
 

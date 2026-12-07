@@ -1,5 +1,6 @@
 package app.tandaan.accounts.internal.web;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -12,8 +13,13 @@ class SessionController {
     ResponseEntity<SessionView> session() {
         return ResponseEntity.ok()
             .cacheControl(CacheControl.noStore())
-            .body(new SessionView("signedOut"));
+            .body(new SessionView(SessionState.SIGNED_OUT));
     }
 
-    record SessionView(String state) {}
+    record SessionView(SessionState state) {}
+
+    enum SessionState {
+        @JsonProperty("signedOut")
+        SIGNED_OUT
+    }
 }

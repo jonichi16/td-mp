@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "",
   "scripts": {
-    "dev": "docker compose up -d --wait --wait-timeout 90 && PORT=${TANDAAN_WEB_PORT:-3000} turbo dev",
+    "dev": "bash scripts/dev.sh",
     "build": "turbo build",
     "test": "turbo test",
     "lint": "biome check .",
