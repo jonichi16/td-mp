@@ -1,2 +1,28 @@
 skills-lock.json
 .agents
+.scratch
+
+# Node / pnpm / Turbo
+node_modules/
+.pnpm-store/
+.next/
+.turbo/
+coverage/
+dist/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# Java / Maven
+backend/**/target/
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Editors / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store

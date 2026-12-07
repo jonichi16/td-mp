@@ -1,0 +1,33 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "ui": "stream",
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"]
+    },
+    "@tandaan/web#build": {
+      "dependsOn": ["^build"],
+      "env": ["API_INTERNAL_URL"],
+      "inputs": ["$TURBO_DEFAULT$", ".env*"],
+      "outputs": [".next/**", "!.next/cache/**"]
+    },
+    "@tandaan/backend#build": {
+      "dependsOn": ["^build"],
+      "inputs": ["**/src/**", "**/pom.xml", ".mvn/**"],
+      "outputs": ["**/target/**"]
+    },
+    "dev": {
+      "passThroughEnv": ["API_INTERNAL_URL"],
+      "cache": false,
+      "persistent": true
+    },
+    "@tandaan/backend#test": {
+      "cache": false
+    },
+    "test": {},
+    "typecheck": {},
+    "clean": {
+      "cache": false
+    }
+  }
+}
