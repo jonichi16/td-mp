@@ -1,0 +1,10 @@
+{
+  "name": "@tandaan/backend",
+  "private": true,
+  "scripts": {
+    "dev": "./mvnw spring-boot:run -Dspring-boot.run.profiles=local",
+    "test": "./mvnw -B -ntp verify",
+    "build": "./mvnw -B -ntp -DskipTests package",
+    "clean": "./mvnw -B -ntp clean"
+  }
+}

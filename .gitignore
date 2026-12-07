@@ -14,7 +14,7 @@ test-results/
 *.tsbuildinfo
 
 # Java / Maven
-backend/**/target/
+**/target/
 
 # Environment
 .env
@@ -26,3 +26,6 @@ backend/**/target/
 .vscode/
 *.iml
 .DS_Store
+
+# Local Caddy certificate
+tandaan-local-ca.crt

@@ -7,22 +7,26 @@
     },
     "@tandaan/web#build": {
       "dependsOn": ["^build"],
-      "env": ["API_INTERNAL_URL"],
       "inputs": ["$TURBO_DEFAULT$", ".env*"],
       "outputs": [".next/**", "!.next/cache/**"]
     },
     "@tandaan/backend#build": {
-      "dependsOn": ["^build"],
-      "inputs": ["**/src/**", "**/pom.xml", ".mvn/**"],
-      "outputs": ["**/target/**"]
+      "cache": false
     },
     "dev": {
-      "passThroughEnv": ["API_INTERNAL_URL"],
+      "passThroughEnv": [
+        "PORT",
+        "TANDAAN_BACKEND_PORT",
+        "TANDAAN_POSTGRES_PORT",
+        "TANDAAN_SMTP_PORT",
+        "TANDAAN_PUBLIC_ORIGIN"
+      ],
       "cache": false,
       "persistent": true
     },
     "@tandaan/backend#test": {
-      "cache": false
+      "cache": false,
+      "passThroughEnv": ["DOCKER_*", "TESTCONTAINERS_*"]
     },
     "test": {},
     "typecheck": {},

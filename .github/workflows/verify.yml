@@ -1,0 +1,30 @@
+name: Verify
+
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: pnpm verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25.0.5.1+2"
+          cache: maven
+          cache-dependency-path: apps/backend/pom.xml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @tandaan/web exec playwright install --with-deps chromium
+      - run: pnpm verify

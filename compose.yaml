@@ -1,0 +1,70 @@
+name: tandaan
+
+services:
+  postgres:
+    image: postgres:18.6
+    environment:
+      POSTGRES_DB: tandaan
+      POSTGRES_USER: tandaan
+      POSTGRES_PASSWORD: tandaan
+    ports:
+      - "127.0.0.1:${TANDAAN_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "pg_isready",
+          "-h",
+          "127.0.0.1",
+          "-U",
+          "tandaan",
+          "-d",
+          "tandaan",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    ports:
+      - "127.0.0.1:${TANDAAN_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${TANDAAN_MAILPIT_PORT:-8025}:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    environment:
+      TANDAAN_WEB_PORT: "${TANDAAN_WEB_PORT:-3000}"
+      TANDAAN_BACKEND_PORT: "${TANDAAN_BACKEND_PORT:-8080}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${TANDAAN_HTTPS_PORT:-8443}:8443"
+    volumes:
+      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "-q",
+          "--no-check-certificate",
+          "-O",
+          "/dev/null",
+          "https://localhost:8443/_caddy/ready",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  postgres-data:
+  caddy-data:
