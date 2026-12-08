@@ -42,8 +42,9 @@ async function startSignup(
   page: Page,
   request: APIRequestContext,
   email: string,
+  path = "/",
 ) {
-  await page.goto("/");
+  await page.goto(path);
   await page.getByLabel("Email address").fill(email);
   await page.getByRole("button", { name: "Send verification email" }).click();
   await expect(
@@ -53,6 +54,164 @@ async function startSignup(
   ).toBeVisible();
   return verificationLink(request, email);
 }
+
+async function createAccount(
+  page: Page,
+  request: APIRequestContext,
+  email: string,
+  password: string,
+  path = "/",
+) {
+  await page.goto(await startSignup(page, request, email, path));
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Create Account" }).click();
+  await expect(page.getByText(email, { exact: true })).toBeVisible();
+}
+
+test("reconciles a lost sign-out response across tabs and keeps another device signed in", async ({
+  page,
+  request,
+  context,
+  browser,
+}) => {
+  const email = "SignOut.Browser+Test@example.com";
+  const password = "Watch a red kite above the hillside";
+  await createAccount(page, request, email, password);
+
+  const otherTab = await context.newPage();
+  await otherTab.goto("/");
+  await expect(otherTab.getByText(email, { exact: true })).toBeVisible();
+  const device = await browser.newContext();
+  try {
+    const otherDevice = await device.newPage();
+    await otherDevice.goto("/sign-in");
+    await otherDevice.getByLabel("Email address").fill(email);
+    await otherDevice.getByLabel("Password", { exact: true }).fill(password);
+    await otherDevice.getByRole("button", { name: "Sign in" }).click();
+    await expect(otherDevice.getByText(email, { exact: true })).toBeVisible();
+
+    await page.route("**/api/auth/sign-out", async (route) => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(204);
+      await route.abort();
+    });
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page.getByText("You’re signed out.")).toBeVisible();
+    await expect(otherTab.getByText("You’re signed out.")).toBeVisible();
+    await expect(otherTab.getByText(email, { exact: true })).toHaveCount(0);
+    await otherDevice.reload();
+    await expect(otherDevice.getByText(email, { exact: true })).toBeVisible();
+  } finally {
+    await device.close();
+  }
+});
+
+test("signs back in and resumes unfinished setup", async ({
+  page,
+  request,
+  browser,
+}) => {
+  const email = "Resume.Browser+Test@example.com";
+  const password = "Open the garden gate after sunrise";
+  await createAccount(page, request, email, password);
+
+  const device = await browser.newContext();
+  try {
+    const returning = await device.newPage();
+    await returning.goto("/");
+    await returning.getByRole("link", { name: "Sign in" }).click();
+    await expect(returning).toHaveURL(/\/sign-in$/);
+    await returning
+      .getByRole("textbox", { name: "Email address" })
+      .fill(email.toLowerCase());
+    const passwordInput = returning.getByLabel("Password", { exact: true });
+    await expect(passwordInput).toHaveAttribute(
+      "autocomplete",
+      "current-password",
+    );
+    await passwordInput.fill("Close the garden gate after sunset");
+    await returning.getByRole("button", { name: "Sign in" }).click();
+    await expect(returning.getByRole("main").getByRole("alert")).toHaveText(
+      "Email address or password is incorrect.",
+    );
+    await returning.route("**/api/auth/sign-in", async (route) => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      await route.fulfill({ response, json: {} });
+    });
+    await passwordInput.fill(password);
+    await returning.getByRole("button", { name: "Sign in" }).click();
+    await expect(
+      returning.getByRole("heading", { name: "Set up your time zone" }),
+    ).toBeVisible();
+    await expect(returning.getByText(email, { exact: true })).toBeVisible();
+  } finally {
+    await device.close();
+  }
+});
+
+test("discards the previous Account’s pending action on a switch and hides private content when the session ends", async ({
+  page,
+  request,
+  context,
+}) => {
+  const previous = "previous-browser-account@example.com";
+  await createAccount(
+    page,
+    request,
+    previous,
+    "Look for smooth stones by the pier",
+  );
+  const otherTab = await context.newPage();
+
+  let finishPreviousRequest = () => {};
+  const previousResponse = new Promise<void>((resolve) => {
+    finishPreviousRequest = resolve;
+  });
+  let markHandled = () => {};
+  const routeHandled = new Promise<void>((resolve) => {
+    markHandled = resolve;
+  });
+  await page.route("**/api/auth/sign-out", async (route) => {
+    await previousResponse;
+    await route.fulfill({ status: 503 }).catch(() => {});
+    markHandled();
+  });
+  const signOutRequest = page.waitForRequest("**/api/auth/sign-out");
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await signOutRequest;
+
+  const current = "current-browser-account@example.com";
+  try {
+    await createAccount(
+      otherTab,
+      request,
+      current,
+      "Find a blue shell under the dock",
+      "/signup",
+    );
+    await expect(page.getByText(current, { exact: true })).toBeVisible();
+    await expect(page.getByText(previous, { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Sign out" })).toBeEnabled();
+  } finally {
+    finishPreviousRequest();
+  }
+  await routeHandled;
+  await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
+
+  // End the session on the server while the tabs keep their cookie and receive no broadcast.
+  const csrf = await context.request.get("/api/csrf");
+  const { token } = z.object({ token: z.string() }).parse(await csrf.json());
+  const signedOut = await context.request.post("/api/auth/sign-out", {
+    headers: { "X-CSRF-TOKEN": token },
+  });
+  expect(signedOut.status()).toBe(204);
+  const session = page.waitForResponse("**/api/session");
+  await page.evaluate(() => window.dispatchEvent(new FocusEvent("focus")));
+  expect(await (await session).json()).toEqual({ state: "signedOut" });
+  await expect(page.getByText(current, { exact: true })).toHaveCount(0);
+  await expect(page.getByText("You’re signed out.")).toBeVisible();
+});
 
 test("chooses a password from the email link and opens setup over HTTPS", async ({
   page,

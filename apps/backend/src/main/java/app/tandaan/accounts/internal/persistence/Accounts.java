@@ -28,4 +28,18 @@ public class Accounts {
             .query(UUID.class)
             .optional();
     }
+
+    public Credentials lockCredentials(String emailKey) {
+        return jdbc.sql("""
+            SELECT id, email, password_hash, time_zone
+            FROM accounts.account WHERE email_key = :emailKey FOR SHARE
+            """)
+            .param("emailKey", emailKey)
+            .query((result, row) -> new Credentials(result.getObject("id", UUID.class),
+                result.getString("email"), result.getString("password_hash"), result.getString("time_zone")))
+            .optional()
+            .orElse(null);
+    }
+
+    public record Credentials(UUID id, String email, String passwordHash, String timeZone) {}
 }

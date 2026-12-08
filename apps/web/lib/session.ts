@@ -2,19 +2,24 @@ import axios from "axios";
 import { z } from "zod";
 
 const api = axios.create({ baseURL: "/api" });
+const sessionTimeout = 15_000;
 const setupRequiredSchema = z.object({
   state: z.literal("setupRequired"),
   email: z.string(),
   timeZone: z.null(),
 });
+const readySchema = z.object({
+  state: z.literal("ready"),
+  email: z.string(),
+  timeZone: z.string(),
+});
+const signedInSchema = z.discriminatedUnion("state", [
+  setupRequiredSchema,
+  readySchema,
+]);
 const sessionSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("signedOut") }),
-  setupRequiredSchema,
-  z.object({
-    state: z.literal("ready"),
-    email: z.string(),
-    timeZone: z.string(),
-  }),
+  signedInSchema,
 ]);
 const csrfSchema = z.object({
   token: z.string().min(1),
@@ -35,12 +40,18 @@ const problemSchema = z.object({
 export type Session = z.infer<typeof sessionSchema>;
 
 export async function getSession(signal?: AbortSignal) {
-  const response = await api.get<unknown>("/session", { signal });
+  const response = await api.get<unknown>("/session", {
+    signal,
+    timeout: sessionTimeout,
+  });
   return sessionSchema.parse(response.data);
 }
 
 export async function getCsrf(signal?: AbortSignal) {
-  const response = await api.get<unknown>("/csrf", { signal });
+  const response = await api.get<unknown>("/csrf", {
+    signal,
+    timeout: sessionTimeout,
+  });
   return csrfSchema.parse(response.data);
 }
 
@@ -67,6 +78,25 @@ export async function completeVerification(
     { headers: { "X-CSRF-TOKEN": csrf } },
   );
   return setupRequiredSchema.parse(response.data);
+}
+
+export async function signIn(email: string, password: string, csrf: string) {
+  const response = await api.post<unknown>(
+    "/auth/sign-in",
+    { email, password },
+    { headers: { "X-CSRF-TOKEN": csrf }, timeout: sessionTimeout },
+  );
+  return signedInSchema.parse(response.data);
+}
+
+export async function signOut(csrf: string, signal: AbortSignal) {
+  const response = await api.post<unknown>("/auth/sign-out", undefined, {
+    headers: { "X-CSRF-TOKEN": csrf },
+    signal,
+    timeout: sessionTimeout,
+  });
+  if (response.status !== 204)
+    throw new Error("The sign-out request was not acknowledged.");
 }
 
 export function readProblem(error: unknown) {

@@ -21,4 +21,9 @@ public class BrowserSessionAccess {
     public String provisionAnonymous(String csrfSecret) {
         return sessions.create(null, csrfSecret);
     }
+
+    @Transactional
+    public void revoke(ActiveBrowserSession currentSession) {
+        sessions.delete(currentSession);
+    }
 }

@@ -49,7 +49,8 @@ class AccountSecurity {
                     problem(json, response, HttpStatus.FORBIDDEN, "csrf-rejected", "Refresh the session before trying again.")))
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.GET, "/api/session", "/api/csrf").permitAll()
-                .requestMatchers(HttpMethod.POST, "/api/auth/verification/request", "/api/auth/verification/complete").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/auth/sign-in", "/api/auth/verification/request",
+                    "/api/auth/verification/complete").permitAll()
                 .anyRequest().authenticated());
         return http.build();
     }

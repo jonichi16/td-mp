@@ -2,6 +2,7 @@ package app.tandaan.accounts.internal.application;
 
 import app.tandaan.accounts.internal.persistence.BrowserSessions;
 import app.tandaan.accounts.internal.persistence.EmailRequestLimits;
+import app.tandaan.accounts.internal.persistence.SignInLimits;
 import app.tandaan.accounts.internal.persistence.VerificationLinks;
 import java.time.Clock;
 import org.springframework.context.annotation.Configuration;
@@ -15,12 +16,15 @@ class AccountMaintenance {
     private final BrowserSessions sessions;
     private final EmailRequestLimits limits;
     private final VerificationLinks links;
+    private final SignInLimits signInLimits;
 
-    AccountMaintenance(Clock clock, BrowserSessions sessions, EmailRequestLimits limits, VerificationLinks links) {
+    AccountMaintenance(Clock clock, BrowserSessions sessions, EmailRequestLimits limits, VerificationLinks links,
+                       SignInLimits signInLimits) {
         this.clock = clock;
         this.sessions = sessions;
         this.limits = limits;
         this.links = links;
+        this.signInLimits = signInLimits;
     }
 
     @Scheduled(fixedDelayString = "1h", initialDelayString = "1h")
@@ -29,5 +33,6 @@ class AccountMaintenance {
         sessions.purgeExpired(now);
         links.purgeExpired(now);
         limits.purgeExpired(now);
+        signInLimits.purgeExpired(now);
     }
 }

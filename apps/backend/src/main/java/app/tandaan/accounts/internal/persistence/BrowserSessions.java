@@ -70,12 +70,10 @@ public class BrowserSessions {
         return cookie;
     }
 
-    public void delete(ActiveBrowserSession session) {
-        if (session != null) {
-            jdbc.sql("DELETE FROM accounts.browser_session WHERE digest = :digest")
-                .param("digest", session.digest())
-                .update();
-        }
+    public boolean delete(ActiveBrowserSession session) {
+        return session != null && jdbc.sql("DELETE FROM accounts.browser_session WHERE digest = :digest")
+            .param("digest", session.digest())
+            .update() == 1;
     }
 
     public void purgeExpired(Instant now) {

@@ -59,6 +59,10 @@ class SessionIT {
         properties.add("spring.mail.port", () -> mailpit.getMappedPort(1025));
         properties.add("tandaan.public-origin", () -> "https://localhost:8443");
         properties.add("tandaan.accounts.email-ip-max-requests", () -> 10);
+        properties.add("tandaan.accounts.sign-in-ip-max-requests", () -> 8);
+        properties.add("tandaan.accounts.sign-in-ip-window", () -> "2m");
+        properties.add("tandaan.accounts.sign-in-max-failures", () -> 2);
+        properties.add("tandaan.accounts.sign-in-failure-window", () -> "5m");
     }
 
     @LocalServerPort
@@ -67,6 +71,101 @@ class SessionIT {
     @BeforeEach
     void advanceClockBetweenTests() {
         CLOCK.advance(Duration.ofDays(8));
+    }
+
+    @Test
+    void signsBackIntoAnAccountWithTheVerifiedEmailCasingAndResumesSetup() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            String email = "Resume.Setup+Test@example.com";
+            var existing = signUp(client, email);
+            var anonymous = csrf(client, null);
+            var response = signIn(client, anonymous, email.toLowerCase(Locale.ROOT),
+                "This paper plane has a blue wing");
+            assertSetup(response, email);
+
+            String cookie = sessionCookie(response);
+            assertThat(cookie).isNotEqualTo(anonymous.cookie()).isNotEqualTo(existing.cookie());
+            assertSignedOut(client, anonymous.cookie());
+            assertSetup(readSession(client, cookie), email);
+            assertProblem(signIn(client, new Browser(cookie, anonymous.csrf()), email,
+                "This paper plane has a blue wing"), 403, "csrf-rejected");
+        }
+    }
+
+    @Test
+    void revokesOnlyTheCurrentBrowserSessionOnSignOut() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            String email = "sign-out@example.com";
+            var current = signUp(client, email);
+            var separate = signIn(client, csrf(client, null), email, "This paper plane has a blue wing");
+            assertSetup(separate, email);
+
+            var missingCsrf = request("/api/auth/sign-out").header("Cookie", current.cookie())
+                .POST(HttpRequest.BodyPublishers.noBody()).build();
+            assertProblem(client.send(missingCsrf, HttpResponse.BodyHandlers.ofString()), 403, "csrf-rejected");
+            var signOut = request("/api/auth/sign-out").header("Cookie", current.cookie())
+                .header("X-CSRF-TOKEN", current.csrf()).POST(HttpRequest.BodyPublishers.noBody()).build();
+            var response = client.send(signOut, HttpResponse.BodyHandlers.ofString());
+            assertThat(response.statusCode()).isEqualTo(204);
+            assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
+            assertThat(response.body()).isEmpty();
+            assertSignedOut(client, current.cookie());
+            assertSetup(readSession(client, sessionCookie(separate)), email);
+        }
+    }
+
+    @Test
+    void switchesAccountsAndOpensTheReadyViewForAnAccountWithASavedZone() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            String email = "Ready.Browser+Account@example.com";
+            var device = signUp(client, email);
+            // Seed the saved zone for an Account that has already completed setup.
+            try (var connection = postgres.createConnection("");
+                 var account = connection.prepareStatement("UPDATE accounts.account SET time_zone = ? WHERE email = ?")) {
+                account.setString(1, "Asia/Manila");
+                account.setString(2, email);
+                account.executeUpdate();
+            }
+            var oldAccount = signUp(client, "before-switch@example.com");
+
+            var switched = signIn(client, oldAccount, email, "This paper plane has a blue wing");
+            assertThat(switched.statusCode()).isEqualTo(200);
+            assertThat(JSON.readTree(switched.body())).isEqualTo(
+                JSON.createObjectNode().put("state", "ready").put("email", email).put("timeZone", "Asia/Manila"));
+            assertSignedOut(client, oldAccount.cookie());
+            assertThat(readSession(client, sessionCookie(switched)).body()).isEqualTo(switched.body());
+            assertThat(readSession(client, device.cookie()).body()).isEqualTo(switched.body());
+        }
+    }
+
+    @Test
+    void limitsFailedSignInsByNormalizedAddressAndSeparatelyLimitsIpTraffic() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            String email = "Retry.SignIn+Example@example.com";
+            String password = "This paper plane has a blue wing";
+            signUp(client, email);
+            var browser = csrf(client, null);
+            var unknown = signIn(client, browser, "unknown@example.com", password);
+            assertProblem(unknown, 401, "invalid-credentials");
+            for (String address : List.of(email, email.toLowerCase(Locale.ROOT))) {
+                var invalid = signIn(client, browser, address, "This paper plane has a red wing");
+                assertProblem(invalid, 401, "invalid-credentials");
+                assertThat(JSON.readTree(invalid.body())).isEqualTo(JSON.readTree(unknown.body()));
+            }
+            var limitedAddress = signIn(client, browser, email, password);
+            assertProblem(limitedAddress, 401, "invalid-credentials");
+            assertThat(JSON.readTree(limitedAddress.body())).isEqualTo(JSON.readTree(unknown.body()));
+            for (int count = 4; count < 8; count++) {
+                assertProblem(signIn(client, browser, "unknown@example.com", password), 401, "invalid-credentials");
+            }
+            assertProblem(signIn(client, browser, email, password), 429, "rate-limited");
+            assertProblem(signIn(client, browser, "unknown@example.com", password), 429, "rate-limited");
+
+            CLOCK.advance(Duration.ofMinutes(2));
+            assertProblem(signIn(client, browser, email, password), 401, "invalid-credentials");
+            CLOCK.advance(Duration.ofMinutes(3));
+            assertSetup(signIn(client, browser, email, password), email);
+        }
     }
 
     @Test
@@ -198,12 +297,15 @@ class SessionIT {
     @Test
     void expiresAccountsAfterInactivityOrAtTheAbsoluteSessionLimit() throws Exception {
         try (var client = HttpClient.newHttpClient()) {
-            var idle = signUp(client, "idle@example.com");
+            String idleEmail = "idle@example.com";
+            signUp(client, idleEmail);
+            var idle = signIn(client, csrf(client, null), idleEmail, "This paper plane has a blue wing");
+            assertSetup(idle, idleEmail);
             var active = signUp(client, "active@example.com");
             CLOCK.advance(Duration.ofHours(23));
             assertSetup(readSession(client, active.cookie()), "active@example.com");
             CLOCK.advance(Duration.ofHours(1));
-            assertSignedOut(client, idle.cookie());
+            assertSignedOut(client, sessionCookie(idle));
             for (int day = 1; day < 7; day++) {
                 CLOCK.advance(Duration.ofHours(20));
                 assertSetup(readSession(client, active.cookie()), "active@example.com");
@@ -288,6 +390,19 @@ class SessionIT {
     private HttpResponse<String> requestEmail(HttpClient client, Browser browser, String email) throws Exception {
         return client.send(post("/api/auth/verification/request", browser, Map.of("email", email)),
             HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> signIn(HttpClient client, Browser browser, String email, String password) throws Exception {
+        return client.send(post("/api/auth/sign-in", browser, Map.of("email", email, "password", password)),
+            HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static void assertProblem(HttpResponse<String> response, int status, String type) {
+        assertThat(response.statusCode()).isEqualTo(status);
+        assertThat(response.headers().firstValue("Content-Type")).hasValueSatisfying(
+            value -> assertThat(value).startsWith("application/problem+json"));
+        assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
+        assertThat(JSON.readTree(response.body()).path("type").asString()).isEqualTo("/api/problems/" + type);
     }
 
     private HttpRequest completion(Browser browser, String token, String password) {

@@ -209,6 +209,9 @@ export function PasswordForm() {
       <Link className="block underline" href="/signup">
         Request a fresh link
       </Link>
+      <Link className="block underline" href="/sign-in">
+        Sign in
+      </Link>
     </>
   );
 }
