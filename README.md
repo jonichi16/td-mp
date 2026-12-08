@@ -21,6 +21,8 @@ Import the certificate into your browser’s trusted CA store, or your OS trust 
 
 Open the [Mailpit inbox](http://localhost:8025) to view local mail. The backend uses Mailpit SMTP on `127.0.0.1:1025`. PostgreSQL is on `127.0.0.1:5432` and retains development data in the `postgres-data` volume. To shut down, press Ctrl+C in the `pnpm dev` terminal and run `docker compose stop` to stop the containers while retaining the volumes.
 
+Signup and resend share a limit of one verification email per address every 60 seconds and five per hour. Set `TANDAAN_SIGNUP_IP_MAX_REQUESTS` and `TANDAAN_SIGNUP_IP_WINDOW` to override the per-IP defaults of 30 requests in one hour. The backend uses the client address forwarded by Caddy. Route public traffic through the proxy.
+
 ## Workspace checks
 
 | Command          | Checks or output                                                                                                                |

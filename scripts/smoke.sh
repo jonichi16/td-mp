@@ -40,9 +40,11 @@ export TANDAAN_POSTGRES_PORT=0 TANDAAN_SMTP_PORT=0 TANDAAN_MAILPIT_PORT=0 TANDAA
 
 postgres_address=$("${compose[@]}" port postgres 5432)
 smtp_address=$("${compose[@]}" port mailpit 1025)
+mailpit_address=$("${compose[@]}" port mailpit 8025)
 https_address=$("${compose[@]}" port caddy 8443)
 export TANDAAN_POSTGRES_PORT=${postgres_address##*:}
 export TANDAAN_SMTP_PORT=${smtp_address##*:}
+export TANDAAN_MAILPIT_ORIGIN="http://$mailpit_address"
 export TANDAAN_PUBLIC_ORIGIN="https://localhost:${https_address##*:}"
 
 "${compose[@]}" cp caddy:/data/caddy/pki/authorities/local/root.crt "$artifacts/caddy-root.crt"

@@ -1,20 +1,40 @@
 package app.tandaan;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
@@ -22,15 +42,204 @@ class SessionIT {
     @Container
     static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.6");
 
+    @Container
+    static final GenericContainer<?> mailpit = new GenericContainer<>("axllent/mailpit:v1.34.1")
+        .withExposedPorts(1025, 8025)
+        .waitingFor(Wait.forHttp("/readyz").forPort(8025));
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final TestClock CLOCK = new TestClock();
+
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry properties) {
         properties.add("spring.datasource.url", postgres::getJdbcUrl);
         properties.add("spring.datasource.username", postgres::getUsername);
         properties.add("spring.datasource.password", postgres::getPassword);
+        properties.add("spring.mail.host", mailpit::getHost);
+        properties.add("spring.mail.port", () -> mailpit.getMappedPort(1025));
+        properties.add("tandaan.public-origin", () -> "https://localhost:8443");
+        properties.add("tandaan.accounts.email-ip-max-requests", () -> 10);
     }
 
     @LocalServerPort
     int port;
+
+    @BeforeEach
+    void advanceClockBetweenTests() {
+        CLOCK.advance(Duration.ofDays(8));
+    }
+
+    @Test
+    void requestsAnEmailAndTreatsCasingAsTheSameAddressWithoutDroppingDotsOrTags() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var browser = csrf(client, null);
+            var sent = requestEmail(client, browser, "Paper.Boat+Note@example.com");
+            var resend = requestEmail(client, browser, "paper.boat+note@EXAMPLE.COM");
+            assertSameNeutralResponse(sent, resend);
+
+            String distinct = "paperboat@example.com";
+            assertSameNeutralResponse(sent, requestEmail(client, browser, distinct));
+            String link = waitForLink(client, "Paper.Boat+Note@example.com", 1);
+            assertThat(URI.create(link).getFragment()).matches("[A-Za-z0-9_-]{43}");
+            assertThat(URI.create(link).getQuery()).isNull();
+            assertThat(waitForLink(client, distinct, 1)).startsWith("https://localhost:8443/verify-email#");
+            assertThat(messages(client, "paper.boat+note@example.com")).hasSize(1);
+        }
+    }
+
+    @Test
+    void completesAtMostOneAccountAcrossConcurrentLinksAndRotatesTheWinningBrowserSession() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var original = csrf(client, null);
+            String firstEmail = "First.Account@example.com";
+            assertThat(requestEmail(client, original, firstEmail).statusCode()).isEqualTo(202);
+            String firstToken = token(waitForLink(client, firstEmail, 1));
+            var first = complete(client, original, firstToken, "A distinct meadow has quiet birds");
+            assertSetup(first, firstEmail);
+            String firstCookie = sessionCookie(first);
+            assertSignedOut(client, original.cookie());
+            var originalAccount = csrf(client, firstCookie);
+
+            String email = "Copper.River+Signup@example.com";
+            String sameEmail = email.toLowerCase(Locale.ROOT);
+            assertThat(requestEmail(client, originalAccount, email).statusCode()).isEqualTo(202);
+            String earlierToken = token(waitForLink(client, email, 1));
+            CLOCK.advance(Duration.ofSeconds(60));
+            assertThat(requestEmail(client, originalAccount, sameEmail).statusCode()).isEqualTo(202);
+            String laterToken = token(waitForLink(client, sameEmail, 2));
+            var browser = csrf(client, null);
+            assertThat(complete(client, browser, earlierToken, "passwordpassword").statusCode()).isEqualTo(422);
+
+            var one = client.sendAsync(completion(originalAccount, earlierToken, "Where rivers turn golden"),
+                HttpResponse.BodyHandlers.ofString());
+            var two = client.sendAsync(completion(browser, laterToken, "A tide breaks under moonlight"),
+                HttpResponse.BodyHandlers.ofString());
+            var firstResult = one.get(15, TimeUnit.SECONDS);
+            var secondResult = two.get(15, TimeUnit.SECONDS);
+            assertThat(List.of(firstResult.statusCode(), secondResult.statusCode())).containsExactlyInAnyOrder(200, 409);
+
+            boolean firstWon = firstResult.statusCode() == 200;
+            var winner = firstWon ? firstResult : secondResult;
+            var loser = firstWon ? secondResult : firstResult;
+            String verified = firstWon ? email : sameEmail;
+            assertSetup(winner, verified);
+            assertThat(JSON.readTree(loser.body()).path("type").asString()).isEqualTo("/api/problems/account-already-exists");
+            assertSignedOut(client, firstWon ? originalAccount.cookie() : browser.cookie());
+
+            String winnerCookie = sessionCookie(winner);
+            assertThat(winnerCookie).isNotEqualTo(firstWon ? originalAccount.cookie() : browser.cookie());
+            assertSetup(readSession(client, winnerCookie), verified);
+            assertThat(complete(client, new Browser(winnerCookie, firstWon ? originalAccount.csrf() : browser.csrf()),
+                laterToken, "A password with more than fifteen letters").statusCode()).isEqualTo(403);
+            var refreshed = csrf(client, winnerCookie);
+            assertThat(complete(client, refreshed, firstWon ? laterToken : earlierToken,
+                "Trying to replace the winning password").statusCode()).isEqualTo(409);
+            assertSetup(readSession(client, winnerCookie), verified);
+            CLOCK.advance(Duration.ofMinutes(1));
+            String newEmail = "new@example.com";
+            assertSameNeutralResponse(requestEmail(client, refreshed, sameEmail), requestEmail(client, refreshed, newEmail));
+            waitForLink(client, newEmail, 1);
+            assertThat(messages(client, sameEmail)).hasSize(2);
+        }
+    }
+
+    @Test
+    void expiresLinksAt24HoursAndAllowsAFreshLinkToReplaceAnExistingSession() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            String email = "expired@example.com";
+            var anonymous = csrf(client, null);
+            assertThat(requestEmail(client, anonymous, email).statusCode()).isEqualTo(202);
+            String expired = token(waitForLink(client, email, 1));
+
+            CLOCK.advance(Duration.ofDays(1));
+            var otherAccount = signUp(client, "other-account@example.com");
+            var unusable = complete(client, otherAccount, expired, "A separate passphrase for a cloud");
+            assertThat(unusable.statusCode()).isEqualTo(422);
+            assertThat(JSON.readTree(unusable.body()).path("type").asString()).isEqualTo("/api/problems/invalid-link");
+            assertSetup(readSession(client, otherAccount.cookie()), "other-account@example.com");
+
+            assertThat(requestEmail(client, otherAccount, email).statusCode()).isEqualTo(202);
+            String fresh = token(waitForLink(client, email, 2));
+            assertThat(complete(client, otherAccount, fresh, "fourteen-chars").statusCode()).isEqualTo(422);
+            assertThat(complete(client, otherAccount, fresh, "🛰".repeat(129)).statusCode()).isEqualTo(422);
+            var completed = complete(client, otherAccount, fresh, "🛰".repeat(128));
+            assertSetup(completed, email);
+            assertSignedOut(client, otherAccount.cookie());
+            assertSetup(readSession(client, sessionCookie(completed)), email);
+        }
+    }
+
+    @Test
+    void enforcesTheFiveEmailRollingWindowAndTheConfiguredIpBudget() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var browser = csrf(client, null);
+            String address = "address-limit@example.com";
+            for (int count = 1; count <= 5; count++) {
+                assertThat(requestEmail(client, browser, address).statusCode()).isEqualTo(202);
+                waitForLink(client, address, count);
+                CLOCK.advance(Duration.ofMinutes(1));
+            }
+            var limitedAddress = requestEmail(client, browser, address);
+            assertThat(limitedAddress.statusCode()).isEqualTo(202);
+            for (int count = 1; count <= 4; count++) {
+                assertSameNeutralResponse(limitedAddress, requestEmail(client, browser, "ip-limit-" + count + "@example.com"));
+            }
+            var limitedIp = requestEmail(client, browser, "new-after-limit@example.com");
+            assertThat(limitedIp.statusCode()).isEqualTo(429);
+            assertThat(JSON.readTree(limitedIp.body()).path("type").asString()).isEqualTo("/api/problems/rate-limited");
+            assertThat(messages(client, address)).hasSize(5);
+
+            CLOCK.advance(Duration.ofMinutes(55));
+            assertThat(requestEmail(client, browser, address).statusCode()).isEqualTo(202);
+            waitForLink(client, address, 6);
+        }
+    }
+
+    @Test
+    void expiresAccountsAfterInactivityOrAtTheAbsoluteSessionLimit() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var idle = signUp(client, "idle@example.com");
+            var active = signUp(client, "active@example.com");
+            CLOCK.advance(Duration.ofHours(23));
+            assertSetup(readSession(client, active.cookie()), "active@example.com");
+            CLOCK.advance(Duration.ofHours(1));
+            assertSignedOut(client, idle.cookie());
+            for (int day = 1; day < 7; day++) {
+                CLOCK.advance(Duration.ofHours(20));
+                assertSetup(readSession(client, active.cookie()), "active@example.com");
+            }
+            CLOCK.advance(Duration.ofHours(23));
+            assertSetup(readSession(client, active.cookie()), "active@example.com");
+            CLOCK.advance(Duration.ofHours(1));
+            assertSignedOut(client, active.cookie());
+        }
+    }
+
+    @Test
+    void bindsCsrfToAnAnonymousBrowserSessionBeforeAcceptingWrites() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var response = client.send(request("/api/csrf").GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
+            assertThat(response.body()).contains("\"token\":", "\"session\":{\"state\":\"signedOut\"}");
+            String cookie = response.headers().firstValue("Set-Cookie").orElseThrow();
+            assertThat(cookie).startsWith("__Host-tandaan-session=")
+                .contains("Path=/", "Secure", "HttpOnly", "SameSite=Lax")
+                .doesNotContain("Domain=");
+
+            var signup = request("/api/auth/verification/request")
+                .header("Cookie", cookie.split(";", 2)[0])
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"email\":\"person@example.com\"}"))
+                .build();
+            var rejected = client.send(signup, HttpResponse.BodyHandlers.ofString());
+            assertThat(rejected.statusCode()).isEqualTo(403);
+            assertThat(rejected.headers().firstValue("Cache-Control")).contains("no-store");
+            assertThat(rejected.headers().firstValue("Content-Type")).hasValueSatisfying(
+                value -> assertThat(value).startsWith("application/problem+json"));
+            assertThat(rejected.body()).contains("/api/problems/csrf-rejected");
+        }
+    }
 
     @Test
     void createsTheModuleSchemasOnStartup() throws Exception {
@@ -46,7 +255,7 @@ class SessionIT {
 
     @Test
     void returnsTheSignedOutSession() throws Exception {
-        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/session"))
+        var request = request("/api/session")
             .GET()
             .build();
         try (var client = HttpClient.newHttpClient()) {
@@ -56,6 +265,142 @@ class SessionIT {
                 value -> assertThat(value).startsWith("application/json"));
             assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
             assertThat(response.body()).isEqualTo("{\"state\":\"signedOut\"}");
+        }
+    }
+
+    private HttpRequest.Builder request(String path) {
+        return HttpRequest.newBuilder(URI.create("http://localhost:" + port + path));
+    }
+
+    private Browser csrf(HttpClient client, String cookie) throws Exception {
+        var builder = request("/api/csrf");
+        if (cookie != null) {
+            builder.header("Cookie", cookie);
+        }
+        var response = client.send(builder.GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(200);
+        String sessionCookie = response.headers().firstValue("Set-Cookie").map(value -> value.split(";", 2)[0])
+            .orElse(cookie);
+        assertThat(sessionCookie).startsWith("__Host-tandaan-session=");
+        return new Browser(sessionCookie, JSON.readTree(response.body()).path("token").asString());
+    }
+
+    private HttpResponse<String> requestEmail(HttpClient client, Browser browser, String email) throws Exception {
+        return client.send(post("/api/auth/verification/request", browser, Map.of("email", email)),
+            HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpRequest completion(Browser browser, String token, String password) {
+        return post("/api/auth/verification/complete", browser, Map.of("token", token, "password", password));
+    }
+
+    private HttpResponse<String> complete(HttpClient client, Browser browser, String token, String password) throws Exception {
+        return client.send(completion(browser, token, password), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private Browser signUp(HttpClient client, String email) throws Exception {
+        var browser = csrf(client, null);
+        assertThat(requestEmail(client, browser, email).statusCode()).isEqualTo(202);
+        var response = complete(client, browser, token(waitForLink(client, email, 1)), "This paper plane has a blue wing");
+        assertSetup(response, email);
+        return csrf(client, sessionCookie(response));
+    }
+
+    private HttpResponse<String> readSession(HttpClient client, String cookie) throws Exception {
+        return client.send(request("/api/session").header("Cookie", cookie).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private void assertSignedOut(HttpClient client, String cookie) throws Exception {
+        assertThat(readSession(client, cookie).body()).isEqualTo("{\"state\":\"signedOut\"}");
+    }
+
+    private static void assertSetup(HttpResponse<String> response, String email) {
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(JSON.readTree(response.body())).isEqualTo(
+            JSON.createObjectNode().put("state", "setupRequired").put("email", email).putNull("timeZone"));
+    }
+
+    private static String sessionCookie(HttpResponse<String> response) {
+        return response.headers().firstValue("Set-Cookie").orElseThrow().split(";", 2)[0];
+    }
+
+    private static String token(String link) {
+        return URI.create(link).getFragment();
+    }
+
+    private HttpRequest post(String path, Browser browser, Map<String, String> body) {
+        return request(path)
+            .header("Cookie", browser.cookie())
+            .header("X-CSRF-TOKEN", browser.csrf())
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)))
+            .build();
+    }
+
+    private static void assertSameNeutralResponse(HttpResponse<String> first, HttpResponse<String> second) {
+        assertThat(first.statusCode()).isEqualTo(202);
+        assertThat(second.statusCode()).isEqualTo(202);
+        assertThat(second.body()).isEqualTo(first.body());
+        assertThat(first.headers().firstValue("Cache-Control")).contains("no-store");
+    }
+
+    private static String waitForLink(HttpClient client, String email, int messageCount) throws Exception {
+        await().atMost(Duration.ofSeconds(8)).untilAsserted(() ->
+            assertThat(messages(client, email)).hasSize(messageCount));
+        var message = messages(client, email).getFirst();
+        var body = mailpit(client, "/api/v1/message/" + message.path("ID").asString());
+        assertThat(body.path("To").get(0).path("Address").asString()).isEqualTo(email);
+        return body.path("Text").asString().lines()
+            .filter(line -> line.startsWith("https://localhost:8443/verify-email#"))
+            .findFirst().orElseThrow();
+    }
+
+    private static List<JsonNode> messages(HttpClient client, String email) throws Exception {
+        String query = URLEncoder.encode("to:\"" + email + "\"", StandardCharsets.UTF_8);
+        var messages = mailpit(client, "/api/v1/search?query=" + query).path("messages");
+        var results = new ArrayList<JsonNode>();
+        messages.forEach(results::add);
+        return results;
+    }
+
+    private static JsonNode mailpit(HttpClient client, String path) throws Exception {
+        var uri = URI.create("http://" + mailpit.getHost() + ":" + mailpit.getMappedPort(8025) + path);
+        var response = client.send(HttpRequest.newBuilder(uri).GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(200);
+        return JSON.readTree(response.body());
+    }
+
+    private record Browser(String cookie, String csrf) {}
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class ClockConfiguration {
+        @Bean
+        @Primary
+        Clock testClock() {
+            return CLOCK;
+        }
+    }
+
+    private static final class TestClock extends Clock {
+        private volatile Instant now = Instant.parse("2026-01-01T13:00:00Z");
+
+        void advance(Duration by) {
+            now = now.plus(by);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return Clock.fixed(now, zone);
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
         }
     }
 }
