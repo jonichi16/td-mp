@@ -1,6 +1,6 @@
 package app.tandaan.accounts.internal.web;
 
-import app.tandaan.accounts.internal.persistence.BrowserSessions.ActiveSession;
+import app.tandaan.accounts.internal.application.ActiveBrowserSession;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.MediaType;
 import org.springframework.security.web.csrf.CsrfToken;
@@ -22,12 +22,15 @@ class SessionController {
     record CsrfView(String token, SessionView session) {}
 
     sealed interface SessionView {
-        static SessionView from(ActiveSession session) {
+        static SessionView from(ActiveBrowserSession session) {
             if (session == null || session.accountId() == null) {
                 return new SignedOut("signedOut");
             }
-            return new SignedIn(session.timeZone() == null ? "setupRequired" : "ready",
-                session.email(), session.timeZone());
+            return signedIn(session.email(), session.timeZone());
+        }
+
+        static SessionView signedIn(String email, String timeZone) {
+            return new SignedIn(timeZone == null ? "setupRequired" : "ready", email, timeZone);
         }
     }
 

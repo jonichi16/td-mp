@@ -26,7 +26,7 @@ public class AccountPasswords {
         }
     }
 
-    public Rejection reject(String password) {
+    Rejection reject(String password) {
         if (password == null || password.codePointCount(0, password.length()) < 15
                 || password.codePointCount(0, password.length()) > 128
                 || password.codePoints().anyMatch(codePoint -> Character.getType(codePoint) == Character.SURROGATE)) {

@@ -4,13 +4,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { z } from "zod";
-import {
-  completeVerification,
-  getCsrf,
-  getSession,
-  readProblem,
-  type Session,
-} from "../../lib/session";
+import { Button } from "../../components/ui/button";
+import { Input } from "../../components/ui/input";
+import { completeVerification, readProblem } from "../../lib/session";
+import { useBrowserSession } from "../session-boundary";
 
 const verificationToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const passwordSchema = z.string().refine((password) => {
@@ -18,56 +15,74 @@ const passwordSchema = z.string().refine((password) => {
   return length >= 15 && length <= 128;
 });
 
+type VerificationLink = { revision: number; token: string | null };
+
 export function PasswordForm() {
   const router = useRouter();
-  const initialized = useRef(false);
-  const [token, setToken] = useState<string | null | undefined>();
+  const {
+    session,
+    status,
+    writeToken,
+    refreshCsrf,
+    refreshSession,
+    authenticationChanged,
+  } = useBrowserSession();
+  const revision = useRef(0);
+  const mounted = useRef(false);
+  const [link, setLink] = useState<VerificationLink>();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
-  const [previousSession, setPreviousSession] = useState<Session>();
+  const [recovering, setRecovering] = useState(false);
 
   useEffect(() => {
-    if (initialized.current) return;
-    initialized.current = true;
-    const { hash, pathname, search } = window.location;
-    const parsed = verificationToken.safeParse(hash.slice(1));
-    if (hash)
-      window.history.replaceState(window.history.state, "", pathname + search);
-    setToken(parsed.success ? parsed.data : null);
-  }, []);
+    mounted.current = true;
 
-  async function reconcile(before: Session) {
-    setPreviousSession(before);
-    try {
-      const current = await getSession();
-      if (
-        current.state !== "signedOut" &&
-        (before.state === "signedOut" || before.email !== current.email)
-      ) {
-        router.replace("/");
-        return;
-      }
+    function readFragment(clearOnBack = false) {
+      const { hash, pathname, search } = window.location;
+      if (!hash && revision.current && !clearOnBack) return;
 
-      setPreviousSession(undefined);
-      if (current.state === "signedOut") {
-        setToken(null);
-        setError(
-          "If your Account was created, try signing in with the password you just chose.",
-        );
-      } else {
-        setError(
-          "Couldn’t confirm that your Account was created. Try again or request a fresh link.",
+      const parsed = verificationToken.safeParse(hash.slice(1));
+      if (hash) {
+        window.history.replaceState(
+          window.history.state,
+          "",
+          pathname + search,
         );
       }
-    } catch {
-      setError("Couldn’t check whether your Account was created.");
+      revision.current += 1;
+      setLink({
+        revision: revision.current,
+        token: parsed.success ? parsed.data : null,
+      });
+      setError("");
+      setPending(false);
+      setRecovering(false);
     }
-  }
+
+    const fragmentChanged = () => readFragment();
+    const historyChanged = () => readFragment(true);
+
+    readFragment();
+    window.addEventListener("hashchange", fragmentChanged);
+    window.addEventListener("popstate", historyChanged);
+    window.addEventListener("pageshow", fragmentChanged);
+
+    return () => {
+      mounted.current = false;
+      window.removeEventListener("hashchange", fragmentChanged);
+      window.removeEventListener("popstate", historyChanged);
+      window.removeEventListener("pageshow", fragmentChanged);
+    };
+  }, []);
 
   async function choosePassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!token) return;
+    if (!link?.token) return;
 
+    const isCurrent = () =>
+      mounted.current &&
+      revision.current === link.revision &&
+      !window.location.hash;
     const password = passwordSchema.safeParse(
       new FormData(event.currentTarget).get("password"),
     );
@@ -79,13 +94,23 @@ export function PasswordForm() {
     setError("");
     setPending(true);
     try {
-      const csrf = await getCsrf();
+      const csrf = await writeToken();
+      if (!isCurrent()) return;
+
       try {
-        await completeVerification(token, password.data, csrf.token);
-        router.replace("/");
+        await completeVerification(link.token, password.data, csrf);
+        authenticationChanged();
+        if (isCurrent()) router.replace("/");
       } catch (failure) {
         const problem = readProblem(failure);
-        switch (problem?.type) {
+        if (!problem) {
+          authenticationChanged();
+          if (isCurrent()) setRecovering(true);
+          return;
+        }
+        if (!isCurrent()) return;
+
+        switch (problem.type) {
           case "/api/problems/validation-failed":
             setError(
               problem.errors?.find(({ pointer }) => pointer === "/password")
@@ -94,70 +119,91 @@ export function PasswordForm() {
             break;
           case "/api/problems/invalid-link":
           case "/api/problems/account-already-exists":
-            setToken(null);
+            setLink({ ...link, token: null });
             setError(problem.detail ?? "This verification link is unusable.");
             break;
-          case "/api/problems/csrf-rejected":
-            await getCsrf();
-            setError(
-              "Your session was refreshed. Try creating your Account again.",
-            );
+          case "/api/problems/csrf-rejected": {
+            const refreshed = await refreshCsrf();
+            if (isCurrent()) {
+              setError(
+                refreshed
+                  ? "Your session was refreshed. Try creating your Account again."
+                  : "Couldn’t refresh your session. Try again.",
+              );
+            }
             break;
+          }
           default:
-            await reconcile(csrf.session);
+            authenticationChanged();
+            if (isCurrent()) setRecovering(true);
         }
       }
     } catch {
-      setError("Couldn’t check your session. Try again.");
+      if (isCurrent()) setError("Couldn’t check your session. Try again.");
     } finally {
-      setPending(false);
+      if (isCurrent()) setPending(false);
     }
   }
 
-  if (token === undefined)
-    return <p role="status">Opening verification link…</p>;
+  if (!link) return <p role="status">Opening verification link…</p>;
 
   return (
     <>
-      {token === null && !error && <p>This verification link is unusable.</p>}
+      {!link.token && !error && <p>This verification link is unusable.</p>}
       {error && <p role="alert">{error}</p>}
-      {previousSession && (
-        <button
-          className="rounded-md border px-4 py-2 font-medium disabled:opacity-60"
-          disabled={pending}
-          onClick={async () => {
-            setError("");
-            setPending(true);
-            await reconcile(previousSession);
-            setPending(false);
-          }}
-          type="button"
-        >
-          {pending ? "Checking your session…" : "Check session again"}
-        </button>
+      {recovering && (
+        <section className="space-y-3">
+          <p role="status">
+            Couldn’t confirm whether your Account was created.
+          </p>
+          {status === "checking" && <p role="status">Checking your session…</p>}
+          {status === "unavailable" && (
+            <>
+              <p>Couldn’t check your session.</p>
+              <Button onClick={refreshSession}>Check session again</Button>
+            </>
+          )}
+          {status === "available" && session?.state === "signedOut" && (
+            <p>
+              If your Account was created, try signing in with the password you
+              just chose.
+            </p>
+          )}
+          {status === "available" &&
+            session &&
+            session.state !== "signedOut" && (
+              <>
+                <p>Currently signed in as {session.email}.</p>
+                <Link className="block underline" href="/">
+                  {session.state === "setupRequired"
+                    ? "Continue to time-zone setup"
+                    : "Continue to Tandaan"}
+                </Link>
+              </>
+            )}
+        </section>
       )}
-      {token && (
-        <form className="space-y-3" onSubmit={choosePassword}>
+      {link.token && !recovering && (
+        <form
+          className="space-y-3"
+          key={link.revision}
+          onSubmit={choosePassword}
+        >
           <label className="block font-medium" htmlFor="account-password">
             Password
           </label>
-          <input
-            autoComplete="new-password"
-            className="block w-full rounded-md border border-slate-400 px-3 py-2"
+          <Input
             aria-describedby="password-length"
+            autoComplete="new-password"
             id="account-password"
             name="password"
             required
             type="password"
           />
           <p id="password-length">Use 15 to 128 characters.</p>
-          <button
-            className="rounded-md bg-slate-900 px-4 py-2 font-medium text-white disabled:opacity-60"
-            disabled={pending || Boolean(previousSession)}
-            type="submit"
-          >
+          <Button disabled={pending} type="submit">
             {pending ? "Checking…" : "Create Account"}
-          </button>
+          </Button>
         </form>
       )}
       <Link className="block underline" href="/signup">

@@ -2,7 +2,6 @@ package app.tandaan.accounts.internal.application;
 
 import app.tandaan.accounts.internal.persistence.Accounts;
 import app.tandaan.accounts.internal.persistence.BrowserSessions;
-import app.tandaan.accounts.internal.persistence.BrowserSessions.ActiveSession;
 import app.tandaan.accounts.internal.persistence.EmailRequestLimits;
 import app.tandaan.accounts.internal.persistence.VerificationLinks;
 import java.time.Clock;
@@ -37,9 +36,11 @@ public class Verification {
         if (!limits.allowVerificationIp(clientIp, now)) {
             return false;
         }
-        if (limits.allowAddress(email.key(), now)) {
+        String key = email.key();
+        limits.lockAddress(key);
+        if (limits.reserveAddress(key, clock.instant())) {
             String token = Secrets.randomToken();
-            if (links.issue(email, token, now.plus(Duration.ofHours(24)))) {
+            if (links.issue(email, token, clock.instant().plus(Duration.ofHours(24)))) {
                 mail.sendAfterCommit(email, token);
             }
         }
@@ -47,7 +48,12 @@ public class Verification {
     }
 
     @Transactional
-    public VerifiedAccount complete(String token, String password, ActiveSession currentSession) {
+    public VerifiedAccount complete(String token, String password, ActiveBrowserSession currentSession) {
+        var rejection = passwords.reject(password);
+        if (rejection != null) {
+            throw new InvalidPassword(rejection);
+        }
+
         if (!Secrets.isToken(token)) {
             throw new InvalidLink();
         }
@@ -68,6 +74,18 @@ public class Verification {
     }
 
     public record VerifiedAccount(String email, String sessionCookie) {}
+
+    public static class InvalidPassword extends RuntimeException {
+        private final AccountPasswords.Rejection rejection;
+
+        InvalidPassword(AccountPasswords.Rejection rejection) {
+            this.rejection = rejection;
+        }
+
+        public AccountPasswords.Rejection rejection() {
+            return rejection;
+        }
+    }
 
     public static class InvalidLink extends RuntimeException {}
 

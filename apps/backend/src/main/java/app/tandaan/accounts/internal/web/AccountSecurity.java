@@ -1,6 +1,6 @@
 package app.tandaan.accounts.internal.web;
 
-import app.tandaan.accounts.internal.persistence.BrowserSessions;
+import app.tandaan.accounts.internal.application.BrowserSessionAccess;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -31,7 +31,7 @@ class AccountSecurity {
     }
 
     @Bean
-    SecurityFilterChain apiSecurity(HttpSecurity http, BrowserSessions sessions, JsonMapper json) {
+    SecurityFilterChain apiSecurity(HttpSecurity http, BrowserSessionAccess sessions, JsonMapper json) {
         http.securityMatcher("/api/**")
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .requestCache(AbstractHttpConfigurer::disable)

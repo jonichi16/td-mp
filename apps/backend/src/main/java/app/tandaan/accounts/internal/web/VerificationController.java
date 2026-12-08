@@ -1,6 +1,5 @@
 package app.tandaan.accounts.internal.web;
 
-import app.tandaan.accounts.internal.application.AccountPasswords;
 import app.tandaan.accounts.internal.application.EmailAddress;
 import app.tandaan.accounts.internal.application.Verification;
 import jakarta.servlet.http.HttpServletRequest;
@@ -23,11 +22,8 @@ import tools.jackson.databind.JsonNode;
 @RequestMapping("/api/auth/verification")
 class VerificationController {
     private final Verification verification;
-    private final AccountPasswords passwords;
-
-    VerificationController(Verification verification, AccountPasswords passwords) {
+    VerificationController(Verification verification) {
         this.verification = verification;
-        this.passwords = passwords;
     }
 
     @PostMapping(path = "/request", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -45,18 +41,18 @@ class VerificationController {
 
     @PostMapping(path = "/complete", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<?> complete(@RequestBody JsonNode body, HttpServletRequest request, HttpServletResponse response) {
-        String password = text(body, "password");
-        var rejection = passwords.reject(password);
-        if (rejection != null) {
-            var problem = switch (rejection) {
-                case LENGTH -> validation("/password", "password-length", "Use 15 to 128 characters.");
-                case BLOCKED -> validation("/password", "password-blocked", "Choose a password that is harder to guess.");
-            };
-            return ResponseEntity.of(problem).build();
-        }
-        var account = verification.complete(text(body, "token"), password, BrowserSessionFilter.activeSession(request));
+        var account = verification.complete(text(body, "token"), text(body, "password"),
+            BrowserSessionFilter.activeSession(request));
         BrowserSessionFilter.setCookie(response, account.sessionCookie());
-        return ResponseEntity.ok(new SessionController.SignedIn("setupRequired", account.email(), null));
+        return ResponseEntity.ok(SessionController.SessionView.signedIn(account.email(), null));
+    }
+
+    @ExceptionHandler(Verification.InvalidPassword.class)
+    ProblemDetail invalidPassword(Verification.InvalidPassword failure) {
+        return switch (failure.rejection()) {
+            case LENGTH -> validation("/password", "password-length", "Use 15 to 128 characters.");
+            case BLOCKED -> validation("/password", "password-blocked", "Choose a password that is harder to guess.");
+        };
     }
 
     @ExceptionHandler(Verification.InvalidLink.class)

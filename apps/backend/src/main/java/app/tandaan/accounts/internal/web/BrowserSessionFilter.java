@@ -1,7 +1,7 @@
 package app.tandaan.accounts.internal.web;
 
-import app.tandaan.accounts.internal.persistence.BrowserSessions;
-import app.tandaan.accounts.internal.persistence.BrowserSessions.ActiveSession;
+import app.tandaan.accounts.internal.application.ActiveBrowserSession;
+import app.tandaan.accounts.internal.application.BrowserSessionAccess;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.Cookie;
@@ -20,9 +20,9 @@ final class BrowserSessionFilter extends OncePerRequestFilter {
     private static final String COOKIE_NAME = "__Host-tandaan-session";
     private static final String ACTIVE_SESSION = BrowserSessionFilter.class.getName() + ".ACTIVE_SESSION";
 
-    private final BrowserSessions sessions;
+    private final BrowserSessionAccess sessions;
 
-    BrowserSessionFilter(BrowserSessions sessions) {
+    BrowserSessionFilter(BrowserSessionAccess sessions) {
         this.sessions = sessions;
     }
 
@@ -31,7 +31,7 @@ final class BrowserSessionFilter extends OncePerRequestFilter {
         throws ServletException, IOException {
         Cookie cookie = WebUtils.getCookie(request, COOKIE_NAME);
         if (cookie != null) {
-            ActiveSession session = sessions.touch(cookie.getValue());
+            ActiveBrowserSession session = sessions.resolve(cookie.getValue());
             if (session != null) {
                 request.setAttribute(ACTIVE_SESSION, session);
                 if (session.accountId() != null) {
@@ -45,8 +45,8 @@ final class BrowserSessionFilter extends OncePerRequestFilter {
         chain.doFilter(request, response);
     }
 
-    static ActiveSession activeSession(HttpServletRequest request) {
-        return (ActiveSession) request.getAttribute(ACTIVE_SESSION);
+    static ActiveBrowserSession activeSession(HttpServletRequest request) {
+        return (ActiveBrowserSession) request.getAttribute(ACTIVE_SESSION);
     }
 
     static void setCookie(HttpServletResponse response, String value) {

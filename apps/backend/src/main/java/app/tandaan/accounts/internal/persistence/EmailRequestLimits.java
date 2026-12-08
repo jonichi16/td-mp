@@ -36,8 +36,7 @@ public class EmailRequestLimits {
         return reserve(VERIFICATION_IP, ip, now, ipWindow, Duration.ZERO, maxIpRequests);
     }
 
-    public boolean allowAddress(String key, Instant now) {
-        lockAddress(key);
+    public boolean reserveAddress(String key, Instant now) {
         return reserve(EMAIL_ADDRESS, key, now, ADDRESS_WINDOW, ADDRESS_COOLDOWN, EMAILS_PER_HOUR);
     }
 

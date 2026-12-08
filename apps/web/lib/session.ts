@@ -23,7 +23,7 @@ const csrfSchema = z.object({
 const problemSchema = z.object({
   type: z.string(),
   title: z.string(),
-  status: z.number().int(),
+  status: z.number().int().min(400).max(599),
   detail: z.string().optional(),
   errors: z
     .array(
@@ -34,17 +34,13 @@ const problemSchema = z.object({
 
 export type Session = z.infer<typeof sessionSchema>;
 
-export function parseSession(data: unknown): Session {
-  return sessionSchema.parse(data);
-}
-
 export async function getSession(signal?: AbortSignal) {
   const response = await api.get<unknown>("/session", { signal });
-  return parseSession(response.data);
+  return sessionSchema.parse(response.data);
 }
 
-export async function getCsrf() {
-  const response = await api.get<unknown>("/csrf");
+export async function getCsrf(signal?: AbortSignal) {
+  const response = await api.get<unknown>("/csrf", { signal });
   return csrfSchema.parse(response.data);
 }
 
@@ -76,5 +72,7 @@ export async function completeVerification(
 export function readProblem(error: unknown) {
   if (!axios.isAxiosError(error)) return undefined;
   const result = problemSchema.safeParse(error.response?.data);
-  return result.success ? result.data : undefined;
+  return result.success && result.data.status === error.response?.status
+    ? result.data
+    : undefined;
 }

@@ -1,5 +1,6 @@
 package app.tandaan.accounts.internal.persistence;
 
+import app.tandaan.accounts.internal.application.ActiveBrowserSession;
 import app.tandaan.accounts.internal.application.Secrets;
 import java.time.Clock;
 import java.time.Duration;
@@ -23,7 +24,7 @@ public class BrowserSessions {
         this.clock = clock;
     }
 
-    public ActiveSession touch(String cookie) {
+    public ActiveBrowserSession touch(String cookie) {
         if (!Secrets.isToken(cookie)) {
             return null;
         }
@@ -43,7 +44,7 @@ public class BrowserSessions {
             .param("digest", digest)
             .param("idleUntil", utc(now.plus(IDLE_LIFETIME)))
             .param("now", utc(now))
-            .query((result, row) -> new ActiveSession(
+            .query((result, row) -> new ActiveBrowserSession(
                 digest,
                 result.getString("csrf_secret"),
                 result.getObject("account_id", UUID.class),
@@ -69,7 +70,7 @@ public class BrowserSessions {
         return cookie;
     }
 
-    public void delete(ActiveSession session) {
+    public void delete(ActiveBrowserSession session) {
         if (session != null) {
             jdbc.sql("DELETE FROM accounts.browser_session WHERE digest = :digest")
                 .param("digest", session.digest())
@@ -86,6 +87,4 @@ public class BrowserSessions {
     private static OffsetDateTime utc(Instant instant) {
         return instant.atOffset(ZoneOffset.UTC);
     }
-
-    public record ActiveSession(byte[] digest, String csrfSecret, UUID accountId, String email, String timeZone) {}
 }

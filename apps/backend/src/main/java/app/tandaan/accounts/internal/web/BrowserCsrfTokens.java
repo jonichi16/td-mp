@@ -1,7 +1,7 @@
 package app.tandaan.accounts.internal.web;
 
+import app.tandaan.accounts.internal.application.BrowserSessionAccess;
 import app.tandaan.accounts.internal.application.Secrets;
-import app.tandaan.accounts.internal.persistence.BrowserSessions;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.security.web.csrf.CsrfToken;
@@ -11,9 +11,9 @@ import org.springframework.security.web.csrf.DefaultCsrfToken;
 final class BrowserCsrfTokens implements CsrfTokenRepository {
     private static final String HEADER = "X-CSRF-TOKEN";
 
-    private final BrowserSessions sessions;
+    private final BrowserSessionAccess sessions;
 
-    BrowserCsrfTokens(BrowserSessions sessions) {
+    BrowserCsrfTokens(BrowserSessionAccess sessions) {
         this.sessions = sessions;
     }
 
@@ -25,8 +25,9 @@ final class BrowserCsrfTokens implements CsrfTokenRepository {
     @Override
     public void saveToken(CsrfToken token, HttpServletRequest request, HttpServletResponse response) {
         // Provision an anonymous session only when the browser explicitly fetches a CSRF token.
-        if (token != null && "GET".equals(request.getMethod())) {
-            BrowserSessionFilter.setCookie(response, sessions.create(null, token.getToken()));
+        if (token != null && "GET".equals(request.getMethod())
+                && "/api/csrf".equals(request.getServletPath())) {
+            BrowserSessionFilter.setCookie(response, sessions.provisionAnonymous(token.getToken()));
         }
     }
 
