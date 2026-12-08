@@ -8,7 +8,6 @@ import java.time.ZoneOffset;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
-import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 public class SignInLimits {
@@ -40,7 +39,6 @@ public class SignInLimits {
         this.failureMaximum = failureMaximum;
     }
 
-    @Transactional
     public boolean reserveIpAttempt(String ip) {
         lock(IP, ip);
         Instant now = clock.instant();

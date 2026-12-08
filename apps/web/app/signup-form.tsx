@@ -16,7 +16,7 @@ const neutralMessage =
   "If this address can receive a verification link, we’ll send one.";
 
 export function SignupForm() {
-  const { writeToken, refreshCsrf } = useBrowserSession();
+  const { getCsrfToken, refreshCsrf } = useBrowserSession();
   const [email, setEmail] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [pending, setPending] = useState(false);
@@ -33,7 +33,7 @@ export function SignupForm() {
     setError("");
     setPending(true);
     try {
-      const token = await writeToken();
+      const token = await getCsrfToken();
       await requestVerificationEmail(address.data, token);
       setSubmitted(true);
     } catch (failure) {

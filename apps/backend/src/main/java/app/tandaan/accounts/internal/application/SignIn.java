@@ -20,6 +20,7 @@ public class SignIn {
         this.limits = limits;
     }
 
+    @Transactional
     public boolean allowIpAttempt(String ip) {
         return limits.reserveIpAttempt(ip);
     }

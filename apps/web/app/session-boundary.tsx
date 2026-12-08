@@ -14,6 +14,7 @@ import { getCsrf, getSession, type Session } from "../lib/session";
 
 const channelName = "tandaan-session";
 const authChanged = "session-changed";
+const signOutConfirmed = "sign-out-confirmed";
 
 type SessionRead = (signal: AbortSignal) => Promise<{
   session: Session;
@@ -24,14 +25,22 @@ type AccountScope = { revision: number; signal: AbortSignal };
 
 type CheckedSession = { session: Session; account?: AccountScope };
 
+type WriteSession =
+  | { state: "signedOut" }
+  | { state: "signedIn"; accountSignal: AbortSignal };
+
 type BrowserSession = {
   session: Session | undefined;
   account: AccountScope | undefined;
   status: "checking" | "available" | "unavailable";
   refreshSession: () => Promise<void>;
   refreshCsrf: () => Promise<string | undefined>;
-  writeToken: (expectedAccount?: AbortSignal | "signedOut") => Promise<string>;
-  authenticationChanged: (result?: { signedOut: true }) => void;
+  getCsrfToken: (expectedSession?: WriteSession) => Promise<string>;
+  authenticationChanged: (result?: typeof signOutConfirmed) => void;
+  recoverAuthentication: (
+    expectedSession: WriteSession,
+    problemType: string | undefined,
+  ) => Promise<string | undefined>;
 };
 
 const SessionContext = createContext<BrowserSession | null>(null);
@@ -94,11 +103,14 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
     [applySession],
   );
 
+  const checkSession = useCallback(
+    () => read(async (signal) => ({ session: await getSession(signal) })),
+    [read],
+  );
+
   const refreshSession = useCallback(async () => {
-    await read(async (signal) => ({
-      session: await getSession(signal),
-    })).catch(() => {});
-  }, [read]);
+    await checkSession().catch(() => {});
+  }, [checkSession]);
 
   const refreshCsrf = useCallback(async () => {
     csrf.current = undefined;
@@ -106,25 +118,59 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
     return result?.token;
   }, [read]);
 
-  async function writeToken(expectedAccount?: AbortSignal | "signedOut") {
+  function isCurrentSession(expectedSession: WriteSession) {
+    const current = activeAccount.current?.scope.signal;
+    return expectedSession.state === "signedOut"
+      ? current === undefined
+      : current === expectedSession.accountSignal;
+  }
+
+  async function getCsrfToken(expectedSession?: WriteSession) {
     const token =
       !pending.current && csrf.current ? csrf.current : await refreshCsrf();
-    if (
-      !token ||
-      (expectedAccount !== undefined &&
-        expectedAccount !==
-          (activeAccount.current?.scope.signal ?? "signedOut"))
-    ) {
+    if (!token || (expectedSession && !isCurrentSession(expectedSession))) {
       throw new Error("The session check was interrupted.");
     }
     return token;
   }
 
-  function authenticationChanged(result?: { signedOut: true }) {
+  function authenticationChanged(result?: typeof signOutConfirmed) {
     csrf.current = undefined;
-    if (result?.signedOut) applySession({ state: "signedOut" });
-    channel.current?.postMessage(authChanged);
+    if (result === signOutConfirmed) applySession({ state: "signedOut" });
+    channel.current?.postMessage(result ?? authChanged);
     void refreshSession();
+  }
+
+  async function recoverAuthentication(
+    expectedSession: WriteSession,
+    problemType: string | undefined,
+  ) {
+    if (!isCurrentSession(expectedSession)) return;
+
+    const signingOut = expectedSession.state === "signedIn";
+    if (problemType === "/api/problems/csrf-rejected") {
+      const refreshed = await refreshCsrf().catch(() => undefined);
+      if (!isCurrentSession(expectedSession)) return;
+      if (!refreshed) return "Couldn’t check your session. Try again.";
+      return signingOut
+        ? "Your session was refreshed. Try signing out again."
+        : "Your session was refreshed. Try signing in again.";
+    }
+
+    if (signingOut) {
+      csrf.current = undefined;
+      const result = await checkSession().catch(() => undefined);
+      channel.current?.postMessage(
+        result?.session.state === "signedOut" ? signOutConfirmed : authChanged,
+      );
+      if (isCurrentSession(expectedSession)) {
+        return "Couldn’t confirm sign-out. Try signing out again.";
+      }
+      return;
+    }
+
+    authenticationChanged();
+    return "Couldn’t confirm sign-in. Try signing in again.";
   }
 
   useEffect(() => {
@@ -148,9 +194,13 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
     const sessionChannel = new BroadcastChannel(channelName);
     channel.current = sessionChannel;
     sessionChannel.onmessage = ({ data }) => {
-      if (data !== authChanged) return;
+      if (data !== authChanged && data !== signOutConfirmed) return;
       csrf.current = undefined;
-      recheckBeforeShowingPrivateContent();
+      flushSync(() => {
+        if (data === signOutConfirmed) applySession({ state: "signedOut" });
+        setStatus("checking");
+      });
+      void refreshSession();
     };
 
     void refreshSession();
@@ -173,7 +223,7 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
       window.removeEventListener("pagehide", hideBeforeCaching);
       window.removeEventListener("pageshow", restorePage);
     };
-  }, [refreshSession]);
+  }, [applySession, refreshSession]);
 
   return (
     <SessionContext.Provider
@@ -183,8 +233,9 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
         status,
         refreshSession,
         refreshCsrf,
-        writeToken,
+        getCsrfToken,
         authenticationChanged,
+        recoverAuthentication,
       }}
     >
       {children}

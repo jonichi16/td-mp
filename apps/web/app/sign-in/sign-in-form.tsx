@@ -16,8 +16,13 @@ const invalidCredentials = "Email address or password is incorrect.";
 
 export function SignInForm() {
   const router = useRouter();
-  const { session, status, writeToken, refreshCsrf, authenticationChanged } =
-    useBrowserSession();
+  const {
+    session,
+    status,
+    getCsrfToken,
+    authenticationChanged,
+    recoverAuthentication,
+  } = useBrowserSession();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
@@ -42,30 +47,27 @@ export function SignInForm() {
     setError("");
     setPending(true);
     try {
-      const csrf = await writeToken("signedOut");
+      const expectedSession = { state: "signedOut" } as const;
+      const csrf = await getCsrfToken(expectedSession);
       try {
         await signIn(parsed.data.email, parsed.data.password, csrf);
         authenticationChanged();
       } catch (failure) {
-        switch (readProblem(failure)?.type) {
+        const problemType = readProblem(failure)?.type;
+        switch (problemType) {
           case "/api/problems/invalid-credentials":
             setError(invalidCredentials);
             break;
           case "/api/problems/rate-limited":
             setError("Try signing in again later.");
             break;
-          case "/api/problems/csrf-rejected": {
-            const refreshed = await refreshCsrf();
-            setError(
-              refreshed
-                ? "Your session was refreshed. Try signing in again."
-                : "Couldn’t check your session. Try again.",
+          default: {
+            const message = await recoverAuthentication(
+              expectedSession,
+              problemType,
             );
-            break;
+            if (message) setError(message);
           }
-          default:
-            authenticationChanged();
-            setError("Couldn’t confirm sign-in. Try signing in again.");
         }
       }
     } catch {

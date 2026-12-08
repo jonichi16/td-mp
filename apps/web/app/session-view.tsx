@@ -43,7 +43,7 @@ function PrivateAccount({
   session: Exclude<Session, { state: "signedOut" }>;
   signal: AbortSignal;
 }) {
-  const { writeToken, refreshCsrf, authenticationChanged } =
+  const { getCsrfToken, authenticationChanged, recoverAuthentication } =
     useBrowserSession();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -52,22 +52,20 @@ function PrivateAccount({
     setError("");
     setPending(true);
     try {
-      const token = await writeToken(signal);
+      const expectedSession = {
+        state: "signedIn",
+        accountSignal: signal,
+      } as const;
+      const token = await getCsrfToken(expectedSession);
       try {
         await signOut(token, signal);
-        if (!signal.aborted) authenticationChanged({ signedOut: true });
+        if (!signal.aborted) authenticationChanged("sign-out-confirmed");
       } catch (failure) {
-        if (signal.aborted) return;
-        const problem = readProblem(failure);
-        if (problem?.type === "/api/problems/csrf-rejected") {
-          const refreshed = await refreshCsrf();
-          if (refreshed && !signal.aborted) {
-            setError("Your session was refreshed. Try signing out again.");
-          }
-        } else {
-          setError("Couldn’t confirm sign-out. Try signing out again.");
-          authenticationChanged();
-        }
+        const message = await recoverAuthentication(
+          expectedSession,
+          readProblem(failure)?.type,
+        );
+        if (message && !signal.aborted) setError(message);
       }
     } catch {
       if (!signal.aborted) setError("Couldn’t check your session. Try again.");

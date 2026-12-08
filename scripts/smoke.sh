@@ -43,6 +43,8 @@ smtp_address=$("${compose[@]}" port mailpit 1025)
 mailpit_address=$("${compose[@]}" port mailpit 8025)
 https_address=$("${compose[@]}" port caddy 8443)
 export TANDAAN_POSTGRES_PORT=${postgres_address##*:}
+TANDAAN_SMOKE_POSTGRES_CONTAINER=$("${compose[@]}" ps -q postgres)
+export TANDAAN_SMOKE_POSTGRES_CONTAINER
 export TANDAAN_SMTP_PORT=${smtp_address##*:}
 export TANDAAN_MAILPIT_ORIGIN="http://$mailpit_address"
 export TANDAAN_PUBLIC_ORIGIN="https://localhost:${https_address##*:}"

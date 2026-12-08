@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   type APIRequestContext,
   expect,
@@ -150,7 +152,7 @@ test("signs back in and resumes unfinished setup", async ({
   }
 });
 
-test("discards the previous Account’s pending action on a switch and hides private content when the session ends", async ({
+test("discards the previous Account’s pending action on a switch", async ({
   page,
   request,
   context,
@@ -198,18 +200,56 @@ test("discards the previous Account’s pending action on a switch and hides pri
   }
   await routeHandled;
   await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
+});
 
-  // End the session on the server while the tabs keep their cookie and receive no broadcast.
-  const csrf = await context.request.get("/api/csrf");
-  const { token } = z.object({ token: z.string() }).parse(await csrf.json());
-  const signedOut = await context.request.post("/api/auth/sign-out", {
-    headers: { "X-CSRF-TOKEN": token },
-  });
-  expect(signedOut.status()).toBe(204);
+test("hides private content on focus after the browser session expires", async ({
+  page,
+  request,
+  context,
+}) => {
+  const email = "expiry-browser-account@example.com";
+  await createAccount(
+    page,
+    request,
+    email,
+    "Hear the first ferry crossing the bay",
+  );
+
+  const postgres = process.env.TANDAAN_SMOKE_POSTGRES_CONTAINER;
+  const sessionCookie = (await context.cookies()).find(
+    ({ name }) => name === "__Host-tandaan-session",
+  );
+  if (!postgres || !sessionCookie) {
+    throw new Error(
+      "The expiry test needs the smoke database and a session cookie.",
+    );
+  }
+  // Advance this session's idle deadline in the disposable smoke database.
+  const digest = createHash("sha256").update(sessionCookie.value).digest("hex");
+  const expired = execFileSync(
+    "docker",
+    [
+      "exec",
+      postgres,
+      "psql",
+      "--no-psqlrc",
+      "--username",
+      "tandaan",
+      "--dbname",
+      "tandaan",
+      "--command",
+      `UPDATE accounts.browser_session
+     SET idle_until = clock_timestamp() - interval '1 second'
+     WHERE digest = decode('${digest}', 'hex') AND account_id IS NOT NULL`,
+    ],
+    { encoding: "utf8" },
+  );
+  expect(expired.trim()).toBe("UPDATE 1");
+
   const session = page.waitForResponse("**/api/session");
   await page.evaluate(() => window.dispatchEvent(new FocusEvent("focus")));
   expect(await (await session).json()).toEqual({ state: "signedOut" });
-  await expect(page.getByText(current, { exact: true })).toHaveCount(0);
+  await expect(page.getByText(email, { exact: true })).toHaveCount(0);
   await expect(page.getByText("You’re signed out.")).toBeVisible();
 });
 

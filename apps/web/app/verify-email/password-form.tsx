@@ -22,7 +22,7 @@ export function PasswordForm() {
   const {
     session,
     status,
-    writeToken,
+    getCsrfToken,
     refreshCsrf,
     refreshSession,
     authenticationChanged,
@@ -94,7 +94,7 @@ export function PasswordForm() {
     setError("");
     setPending(true);
     try {
-      const csrf = await writeToken();
+      const csrf = await getCsrfToken();
       if (!isCurrent()) return;
 
       try {
