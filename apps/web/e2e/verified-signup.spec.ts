@@ -100,7 +100,7 @@ test("chooses a password from the email link and opens setup over HTTPS", async 
   await expect(
     page.getByRole("heading", { name: "Set up your time zone" }),
   ).toBeVisible();
-  await expect(page.getByText(email)).toBeVisible();
+  await expect(page.getByText(email, { exact: true })).toBeVisible();
   await expect(otherTab.getByText(email)).toBeVisible();
 
   const cookie = (await context.cookies()).find(
@@ -133,7 +133,7 @@ test("chooses a password from the email link and opens setup over HTTPS", async 
   });
   await focusCheck;
   try {
-    await expect(page.getByText(email)).toBeHidden();
+    await expect(page.getByText(email, { exact: true })).toBeHidden();
   } finally {
     finishCheck();
   }
@@ -147,7 +147,22 @@ test("chooses a password from the email link and opens setup over HTTPS", async 
   const backCheck = page.waitForResponse("**/api/session");
   await page.goBack();
   expect((await backCheck).status()).toBe(200);
-  await expect(page.getByText(email)).toBeVisible();
+  await expect(page.getByText(email, { exact: true })).toBeVisible();
+
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new PageTransitionEvent("pagehide", { persisted: true }),
+    );
+  });
+  await expect(page.getByText(email, { exact: true })).toBeHidden();
+  const restoreCheck = page.waitForResponse("**/api/session");
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+  });
+  expect((await restoreCheck).status()).toBe(200);
+  await expect(page.getByText(email, { exact: true })).toBeVisible();
 
   const rejected = await page.evaluate(async () => {
     const response = await fetch("/api/auth/verification/request", {
@@ -194,7 +209,7 @@ test("reads the session when the verification response cannot be parsed", async 
   await expect(
     page.getByRole("heading", { name: "Set up your time zone" }),
   ).toBeVisible();
-  await expect(page.getByText(email)).toBeVisible();
+  await expect(page.getByText(email, { exact: true })).toBeVisible();
 });
 
 test("keeps a new verification link active when an earlier submission finishes", async ({
@@ -262,7 +277,9 @@ test("keeps a new verification link active when an earlier submission finishes",
   );
   await page.getByRole("button", { name: "Create Account" }).click();
   expect((await secondRequest).postDataJSON().token).toBe(newToken);
-  await expect(page.getByRole("alert")).toHaveText("Choose another password.");
+  await expect(page.getByRole("main").getByRole("alert")).toHaveText(
+    "Choose another password.",
+  );
 });
 
 test("reports the browser’s current Account when another tab signs in during an uncertain verification", async ({
@@ -315,5 +332,5 @@ test("reports the browser’s current Account when another tab signs in during a
     page.getByRole("link", { name: "Request a fresh link" }),
   ).toBeVisible();
   await page.getByRole("link", { name: "Continue to time-zone setup" }).click();
-  await expect(page.getByText(otherEmail)).toBeVisible();
+  await expect(page.getByText(otherEmail, { exact: true })).toBeVisible();
 });
