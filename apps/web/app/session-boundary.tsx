@@ -38,11 +38,19 @@ type BrowserSession = {
   session: Session | undefined;
   account: AccountScope | undefined;
   status: "checking" | "available" | "unavailable";
+  timeZoneSaveConfirmed: boolean;
   refreshSession: () => Promise<Session | undefined>;
   refreshCsrf: () => Promise<string | undefined>;
   getCsrfToken: (expectedSession?: WriteSession) => Promise<string>;
   authenticationChanged: (result?: typeof signOutConfirmed) => void;
-  applyTimeZoneUpdate: (session: ReadySession, signal: AbortSignal) => void;
+  reconcileTimeZoneUpdate: (
+    signal: AbortSignal,
+    saved?: ReadySession,
+  ) => Promise<Session | undefined>;
+  recoverCsrf: (
+    expectedSession: WriteSession,
+    retryMessage: string,
+  ) => Promise<string | undefined>;
   recoverAuthentication: (
     expectedSession: WriteSession,
     problemType: string | undefined,
@@ -54,6 +62,7 @@ const SessionContext = createContext<BrowserSession | null>(null);
 export function SessionBoundary({ children }: { children: ReactNode }) {
   const [checked, setChecked] = useState<CheckedSession>();
   const [status, setStatus] = useState<BrowserSession["status"]>("checking");
+  const [timeZoneSaveConfirmed, setTimeZoneSaveConfirmed] = useState(false);
   const revision = useRef(0);
   const activeAccount = useRef<{
     email: string;
@@ -80,6 +89,7 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
       }
     }
     setChecked({ session, account: activeAccount.current?.scope });
+    setTimeZoneSaveConfirmed(false);
   }, []);
 
   const read = useCallback(
@@ -148,19 +158,37 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
     void refreshSession();
   }
 
-  function applyTimeZoneUpdate(session: ReadySession, signal: AbortSignal) {
+  async function reconcileTimeZoneUpdate(
+    signal: AbortSignal,
+    saved?: ReadySession,
+  ) {
     if (
       activeAccount.current?.scope.signal !== signal ||
-      activeAccount.current.email !== session.email
+      (saved && activeAccount.current.email !== saved.email)
     ) {
       return;
     }
-    if (pending.current) {
-      void refreshSession();
-    } else {
-      applySession(session);
+
+    if (saved) {
+      setTimeZoneSaveConfirmed(true);
+      channel.current?.postMessage(authChanged);
     }
-    channel.current?.postMessage(authChanged);
+    // Another tab can change the zone before this tab receives its save response.
+    const current = await refreshSession();
+    if (!saved && !signal.aborted && current?.state === "ready") {
+      channel.current?.postMessage(authChanged);
+    }
+    return current;
+  }
+
+  async function recoverCsrf(
+    expectedSession: WriteSession,
+    retryMessage: string,
+  ) {
+    if (!isCurrentSession(expectedSession)) return;
+    const refreshed = await refreshCsrf().catch(() => undefined);
+    if (!isCurrentSession(expectedSession)) return;
+    return refreshed ? retryMessage : "Couldn’t check your session. Try again.";
   }
 
   async function recoverAuthentication(
@@ -171,12 +199,12 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
 
     const signingOut = expectedSession.state === "signedIn";
     if (problemType === "/api/problems/csrf-rejected") {
-      const refreshed = await refreshCsrf().catch(() => undefined);
-      if (!isCurrentSession(expectedSession)) return;
-      if (!refreshed) return "Couldn’t check your session. Try again.";
-      return signingOut
-        ? "Your session was refreshed. Try signing out again."
-        : "Your session was refreshed. Try signing in again.";
+      return recoverCsrf(
+        expectedSession,
+        signingOut
+          ? "Your session was refreshed. Try signing out again."
+          : "Your session was refreshed. Try signing in again.",
+      );
     }
 
     if (signingOut) {
@@ -253,11 +281,13 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
         session: checked?.session,
         account: checked?.account,
         status,
+        timeZoneSaveConfirmed,
         refreshSession,
         refreshCsrf,
         getCsrfToken,
         authenticationChanged,
-        applyTimeZoneUpdate,
+        reconcileTimeZoneUpdate,
+        recoverCsrf,
         recoverAuthentication,
       }}
     >

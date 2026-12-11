@@ -17,7 +17,8 @@ public class TimeZoneSetup {
 
     @Transactional
     public void save(ActiveBrowserSession session, String timeZone) {
-        if (timeZone == null || !NAMED_ZONES.contains(timeZone)) {
+        // The JDK also exposes legacy System V IDs outside the IANA database.
+        if (timeZone == null || timeZone.startsWith("SystemV/") || !NAMED_ZONES.contains(timeZone)) {
             throw new InvalidTimeZone();
         }
         accounts.updateTimeZone(session.accountId(), timeZone);

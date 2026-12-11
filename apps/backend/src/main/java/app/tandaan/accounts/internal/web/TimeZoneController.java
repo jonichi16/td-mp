@@ -2,10 +2,6 @@ package app.tandaan.accounts.internal.web;
 
 import app.tandaan.accounts.internal.application.TimeZoneSetup;
 import jakarta.servlet.http.HttpServletRequest;
-import java.net.URI;
-import java.util.List;
-import java.util.Map;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -35,17 +31,11 @@ class TimeZoneController {
 
     @ExceptionHandler(TimeZoneSetup.InvalidTimeZone.class)
     ProblemDetail invalidTimeZone() {
-        var problem = ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, "Check the submitted fields.");
-        problem.setType(URI.create("/api/problems/validation-failed"));
-        problem.setProperty("errors", List.of(Map.of(
-            "pointer", "/timeZone", "code", "invalid-time-zone", "detail", "Choose a named IANA time zone.")));
-        return problem;
+        return AccountProblems.validation("/timeZone", "invalid-time-zone", "Choose a named IANA time zone.");
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     ProblemDetail malformedRequest() {
-        var problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Send a valid JSON request.");
-        problem.setType(URI.create("/api/problems/malformed-request"));
-        return problem;
+        return AccountProblems.malformedRequest();
     }
 }

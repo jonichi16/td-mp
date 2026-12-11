@@ -142,7 +142,7 @@ class SessionIT {
     }
 
     @Test
-    void keepsSetupIncompleteAfterAnInvalidZoneAndRequiresAnAuthenticatedSession() throws Exception {
+    void validatesNamedTimeZonesAndRequiresAnAuthenticatedSession() throws Exception {
         try (var client = HttpClient.newHttpClient()) {
             var anonymous = csrf(client, null);
             assertProblem(setTimeZone(client, anonymous, "Asia/Manila"), 401, "authentication-required");
@@ -151,7 +151,7 @@ class SessionIT {
             var device = signUp(client, email);
             assertProblem(setTimeZone(client, new Browser(device.cookie(), anonymous.csrf()), "Asia/Manila"),
                 403, "csrf-rejected");
-            for (String invalidZone : List.of("Mars/Olympus", "+08:00", "")) {
+            for (String invalidZone : List.of("Mars/Olympus", "+08:00", "", "SystemV/PST8PDT", "SystemV/EST5")) {
                 var invalid = setTimeZone(client, device, invalidZone);
                 assertProblem(invalid, 422, "validation-failed");
                 var fieldError = JSON.readTree(invalid.body()).path("errors").path(0);
@@ -159,6 +159,12 @@ class SessionIT {
                 assertThat(fieldError.path("code").asString()).isEqualTo("invalid-time-zone");
             }
             assertSetup(readSession(client, device.cookie()), email);
+            for (String validZone : List.of("UTC", "US/Eastern")) {
+                var saved = setTimeZone(client, device, validZone);
+                assertThat(saved.statusCode()).isEqualTo(200);
+                assertThat(JSON.readTree(saved.body()).path("timeZone").asString()).isEqualTo(validZone);
+                assertThat(readSession(client, device.cookie()).body()).isEqualTo(saved.body());
+            }
         }
     }
 

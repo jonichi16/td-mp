@@ -10,7 +10,7 @@ import { useBrowserSession } from "./session-boundary";
 const timeZoneInput = z.string().trim().min(1);
 
 export function TimeZoneForm({ signal }: { signal: AbortSignal }) {
-  const { getCsrfToken, refreshCsrf, refreshSession, applyTimeZoneUpdate } =
+  const { getCsrfToken, recoverCsrf, reconcileTimeZoneUpdate } =
     useBrowserSession();
   const [suggestion] = useState(
     () => Intl.DateTimeFormat().resolvedOptions().timeZone ?? "",
@@ -36,13 +36,14 @@ export function TimeZoneForm({ signal }: { signal: AbortSignal }) {
 
     setPending(true);
     try {
-      const csrf = await getCsrfToken({
+      const expectedSession = {
         state: "signedIn",
         accountSignal: signal,
-      });
+      } as const;
+      const csrf = await getCsrfToken(expectedSession);
       try {
         const ready = await updateTimeZone(input.data, csrf, signal);
-        applyTimeZoneUpdate(ready, signal);
+        await reconcileTimeZoneUpdate(signal, ready);
       } catch (failure) {
         if (signal.aborted) return;
         const problem = readProblem(failure);
@@ -52,19 +53,14 @@ export function TimeZoneForm({ signal }: { signal: AbortSignal }) {
               ?.detail ?? "Choose a named IANA time zone.",
           );
         } else if (problem?.type === "/api/problems/csrf-rejected") {
-          const token = await refreshCsrf().catch(() => undefined);
-          if (signal.aborted) return;
-          setError(
-            token
-              ? "Your session was refreshed. Try saving your time zone again."
-              : "Couldn’t check your session. Try again.",
+          const message = await recoverCsrf(
+            expectedSession,
+            "Your session was refreshed. Try saving your time zone again.",
           );
+          if (message && !signal.aborted) setError(message);
         } else {
-          const current = await refreshSession();
-          if (signal.aborted) return;
-          if (current?.state === "ready") {
-            applyTimeZoneUpdate(current, signal);
-          } else {
+          const current = await reconcileTimeZoneUpdate(signal);
+          if (!signal.aborted && current?.state !== "ready") {
             setError("Couldn’t confirm your time zone was saved. Try again.");
           }
         }

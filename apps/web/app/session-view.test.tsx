@@ -11,7 +11,14 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { getCsrf, getSession, type Session, signOut } from "../lib/session";
+import {
+  getCsrf,
+  getSession,
+  type ReadySession,
+  type Session,
+  signOut,
+  updateTimeZone,
+} from "../lib/session";
 import { SessionBoundary } from "./session-boundary";
 import { SessionView } from "./session-view";
 
@@ -20,6 +27,7 @@ vi.mock(import("../lib/session"), async (load) => ({
   getCsrf: vi.fn(),
   getSession: vi.fn(),
   signOut: vi.fn(),
+  updateTimeZone: vi.fn(),
 }));
 
 const account = {
@@ -101,6 +109,65 @@ test("hides private content during focus checks and offers a retry after a trans
   expect(email).not.toBeVisible();
   fireEvent.click(retry);
   await waitFor(() => expect(email).toBeVisible());
+});
+
+test("keeps the newer session when an earlier time-zone save response arrives late", async () => {
+  const saved = {
+    ...account,
+    state: "ready",
+    timeZone: "Asia/Manila",
+  } satisfies ReadySession;
+  const latest = { ...saved, timeZone: "Pacific/Auckland" };
+  const save = Promise.withResolvers<ReadySession>();
+  vi.mocked(updateTimeZone).mockReturnValueOnce(save.promise);
+  const tab = renderTab();
+  fireEvent.change(await tab.findByLabelText("Time zone"), {
+    target: { value: saved.timeZone },
+  });
+  fireEvent.click(tab.getByRole("button", { name: "Save time zone" }));
+  await waitFor(() => expect(updateTimeZone).toHaveBeenCalledOnce());
+
+  vi.mocked(getSession).mockResolvedValue(latest);
+  fireEvent.focus(window);
+  expect(await tab.findByText(latest.timeZone)).toBeVisible();
+
+  await act(async () => save.resolve(saved));
+  expect(tab.getByText(latest.timeZone)).toBeVisible();
+  expect(tab.queryByText(saved.timeZone)).toBeNull();
+});
+
+test("keeps a confirmed time-zone save visible when its session refresh fails", async () => {
+  const saved = {
+    ...account,
+    state: "ready",
+    timeZone: "Asia/Manila",
+  } satisfies ReadySession;
+  const save = Promise.withResolvers<ReadySession>();
+  const focusCheck = Promise.withResolvers<Session>();
+  vi.mocked(updateTimeZone).mockReturnValueOnce(save.promise);
+  const tab = renderTab();
+  fireEvent.change(await tab.findByLabelText("Time zone"), {
+    target: { value: saved.timeZone },
+  });
+  fireEvent.click(tab.getByRole("button", { name: "Save time zone" }));
+  await waitFor(() => expect(updateTimeZone).toHaveBeenCalledOnce());
+
+  vi.mocked(getSession)
+    .mockReturnValueOnce(focusCheck.promise)
+    .mockRejectedValueOnce(new Error("Session service unavailable"))
+    .mockResolvedValue(saved);
+  fireEvent.focus(window);
+  await act(async () => save.resolve(saved));
+  expect(await tab.findByText(/Time zone saved\./)).toBeVisible();
+  expect(tab.getByText(account.email)).not.toBeVisible();
+  fireEvent.click(tab.getByRole("button", { name: "Retry refresh" }));
+
+  const zone = await tab.findByText(saved.timeZone);
+  expect(zone).toBeVisible();
+  await act(async () => focusCheck.resolve(account));
+  expect(zone).toBeVisible();
+  expect(tab.queryByText(/Time zone saved\./)).toBeNull();
+  expect(updateTimeZone).toHaveBeenCalledOnce();
 });
 
 test("discards results from a previous Account after restoring a page", async () => {

@@ -4,8 +4,6 @@ import app.tandaan.accounts.internal.application.EmailAddress;
 import app.tandaan.accounts.internal.application.Verification;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import java.net.URI;
-import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
@@ -30,10 +28,11 @@ class VerificationController {
     ResponseEntity<?> requestLink(@RequestBody JsonNode body, HttpServletRequest request) {
         EmailAddress email = EmailAddress.parse(text(body, "email"));
         if (email == null) {
-            return ResponseEntity.of(validation("/email", "invalid-email", "Enter a valid email address.")).build();
+            return ResponseEntity.of(
+                AccountProblems.validation("/email", "invalid-email", "Enter a valid email address.")).build();
         }
         if (!verification.requestLink(email, request.getRemoteAddr())) {
-            return ResponseEntity.of(problem(HttpStatus.TOO_MANY_REQUESTS, "rate-limited",
+            return ResponseEntity.of(AccountProblems.problem(HttpStatus.TOO_MANY_REQUESTS, "rate-limited",
                 "Try requesting a link again later.")).build();
         }
         return ResponseEntity.accepted().build();
@@ -50,42 +49,30 @@ class VerificationController {
     @ExceptionHandler(Verification.InvalidPassword.class)
     ProblemDetail invalidPassword(Verification.InvalidPassword failure) {
         return switch (failure.rejection()) {
-            case LENGTH -> validation("/password", "password-length", "Use 15 to 128 characters.");
-            case BLOCKED -> validation("/password", "password-blocked", "Choose a password that is harder to guess.");
+            case LENGTH -> AccountProblems.validation("/password", "password-length", "Use 15 to 128 characters.");
+            case BLOCKED -> AccountProblems.validation("/password", "password-blocked", "Choose a password that is harder to guess.");
         };
     }
 
     @ExceptionHandler(Verification.InvalidLink.class)
     ProblemDetail invalidLink() {
-        return problem(HttpStatus.UNPROCESSABLE_CONTENT, "invalid-link", "This verification link has expired or is unusable.");
+        return AccountProblems.problem(HttpStatus.UNPROCESSABLE_CONTENT, "invalid-link",
+            "This verification link has expired or is unusable.");
     }
 
     @ExceptionHandler(Verification.AccountAlreadyExists.class)
     ProblemDetail accountAlreadyExists() {
-        return problem(HttpStatus.CONFLICT, "account-already-exists", "Sign in or reset your password to continue.");
+        return AccountProblems.problem(HttpStatus.CONFLICT, "account-already-exists",
+            "Sign in or reset your password to continue.");
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     ProblemDetail malformedRequest() {
-        return problem(HttpStatus.BAD_REQUEST, "malformed-request", "Send a valid JSON request.");
+        return AccountProblems.malformedRequest();
     }
 
     private static String text(JsonNode body, String field) {
         JsonNode value = body.path(field);
         return value.isString() ? value.asString() : null;
     }
-
-    private static ProblemDetail validation(String pointer, String code, String detail) {
-        var problem = problem(HttpStatus.UNPROCESSABLE_CONTENT, "validation-failed", "Check the submitted fields.");
-        problem.setProperty("errors", List.of(new FieldError(pointer, code, detail)));
-        return problem;
-    }
-
-    private static ProblemDetail problem(HttpStatus status, String type, String detail) {
-        var problem = ProblemDetail.forStatusAndDetail(status, detail);
-        problem.setType(URI.create("/api/problems/" + type));
-        return problem;
-    }
-
-    private record FieldError(String pointer, String code, String detail) {}
 }
