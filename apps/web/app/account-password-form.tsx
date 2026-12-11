@@ -21,13 +21,37 @@ const passwordSchema = z.string().refine((password) => {
 
 type AccountLink = { revision: number; token: string | null };
 
+const linkForm = {
+  verification: {
+    complete: completeVerification,
+    linkName: "verification link",
+    passwordLabel: "Password",
+    submitLabel: "Create Account",
+    freshLink: "/signup",
+    csrfRetry: "Your session was refreshed. Try creating your Account again.",
+    uncertain: "Couldn’t confirm whether your Account was created.",
+    signInHint:
+      "If your Account was created, try signing in with the password you just chose.",
+  },
+  reset: {
+    complete: completePasswordReset,
+    linkName: "reset link",
+    passwordLabel: "New password",
+    submitLabel: "Reset password",
+    freshLink: "/forgot-password",
+    csrfRetry: "Your session was refreshed. Try resetting your password again.",
+    uncertain: "Couldn’t confirm whether your password was reset.",
+    signInHint: "Try signing in with the password you just chose.",
+  },
+} as const;
+
 export function AccountPasswordForm({
   purpose,
 }: {
-  purpose: "verification" | "reset";
+  purpose: keyof typeof linkForm;
 }) {
   const reset = purpose === "reset";
-  const linkName = reset ? "reset link" : "verification link";
+  const form = linkForm[purpose];
   const router = useRouter();
   const {
     session,
@@ -117,11 +141,7 @@ export function AccountPasswordForm({
       if (!isCurrent()) return;
 
       try {
-        if (reset) {
-          await completePasswordReset(link.token, password.data, csrf);
-        } else {
-          await completeVerification(link.token, password.data, csrf);
-        }
+        await form.complete(link.token, password.data, csrf);
         authenticationChanged();
         if (!isCurrent()) return;
         if (reset) {
@@ -148,16 +168,14 @@ export function AccountPasswordForm({
           case "/api/problems/invalid-link":
           case "/api/problems/account-already-exists":
             setLink({ ...link, token: null });
-            setError(problem.detail ?? `This ${linkName} is unusable.`);
+            setError(problem.detail ?? `This ${form.linkName} is unusable.`);
             break;
           case "/api/problems/csrf-rejected": {
             const refreshed = await refreshCsrf();
             if (isCurrent()) {
               setError(
                 refreshed
-                  ? reset
-                    ? "Your session was refreshed. Try resetting your password again."
-                    : "Your session was refreshed. Try creating your Account again."
+                  ? form.csrfRetry
                   : "Couldn’t refresh your session. Try again.",
               );
             }
@@ -174,22 +192,18 @@ export function AccountPasswordForm({
     }
   }
 
-  if (!link) return <p role="status">Opening {linkName}…</p>;
+  if (!link) return <p role="status">Opening {form.linkName}…</p>;
   const signedOut = status === "available" && session?.state === "signedOut";
 
   return (
     <>
-      {!link.token && !error && !outcome && <p>This {linkName} is unusable.</p>}
+      {!link.token && !error && !outcome && (
+        <p>This {form.linkName} is unusable.</p>
+      )}
       {error && <p role="alert">{error}</p>}
       {outcome && (
         <section className="space-y-3">
-          {outcome === "uncertain" && (
-            <p role="status">
-              {reset
-                ? "Couldn’t confirm whether your password was reset."
-                : "Couldn’t confirm whether your Account was created."}
-            </p>
-          )}
+          {outcome === "uncertain" && <p role="status">{form.uncertain}</p>}
           {outcome === "confirmed" && (
             <p role="status">
               {signedOut
@@ -204,13 +218,7 @@ export function AccountPasswordForm({
               <Button onClick={refreshSession}>Check session again</Button>
             </>
           )}
-          {outcome === "uncertain" && signedOut && (
-            <p>
-              {reset
-                ? "Try signing in with the password you just chose."
-                : "If your Account was created, try signing in with the password you just chose."}
-            </p>
-          )}
+          {outcome === "uncertain" && signedOut && <p>{form.signInHint}</p>}
           {status === "available" &&
             session &&
             session.state !== "signedOut" && (
@@ -232,7 +240,7 @@ export function AccountPasswordForm({
           onSubmit={choosePassword}
         >
           <label className="block font-medium" htmlFor="account-password">
-            {reset ? "New password" : "Password"}
+            {form.passwordLabel}
           </label>
           <Input
             aria-describedby="password-length"
@@ -244,18 +252,11 @@ export function AccountPasswordForm({
           />
           <p id="password-length">Use 15 to 128 characters.</p>
           <Button disabled={pending} type="submit">
-            {pending
-              ? "Checking…"
-              : reset
-                ? "Reset password"
-                : "Create Account"}
+            {pending ? "Checking…" : form.submitLabel}
           </Button>
         </form>
       )}
-      <Link
-        className="block underline"
-        href={reset ? "/forgot-password" : "/signup"}
-      >
+      <Link className="block underline" href={form.freshLink}>
         Request a fresh link
       </Link>
       {(!reset || !outcome || signedOut) && (

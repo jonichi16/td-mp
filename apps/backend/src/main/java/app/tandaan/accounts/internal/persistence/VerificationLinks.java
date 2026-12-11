@@ -16,17 +16,20 @@ public class VerificationLinks {
         this.jdbc = jdbc;
     }
 
-    public boolean issue(EmailAddress email, String token, Instant expiresAt) {
+    public Optional<EmailAddress> issue(EmailAddress email, String token, Instant expiresAt, boolean canSend) {
         return jdbc.sql("""
             INSERT INTO accounts.verification_link (digest, email, email_key, expires_at)
             SELECT :digest, :email, :key, :expiresAt
-            WHERE NOT EXISTS (SELECT 1 FROM accounts.account WHERE email_key = :key)
+            WHERE :canSend AND NOT EXISTS (SELECT 1 FROM accounts.account WHERE email_key = :key)
+            RETURNING email
             """)
             .param("digest", Secrets.digest(token))
             .param("email", email.value())
             .param("key", email.key())
             .param("expiresAt", expiresAt.atOffset(ZoneOffset.UTC))
-            .update() == 1;
+            .param("canSend", canSend)
+            .query((result, row) -> new EmailAddress(result.getString("email")))
+            .optional();
     }
 
     public Optional<VerificationLink> findUnexpired(byte[] digest, Instant now) {

@@ -17,10 +17,10 @@ public class PasswordResetLinks {
         this.jdbc = jdbc;
     }
 
-    public Optional<EmailAddress> issue(String emailKey, String token, Instant expiresAt) {
+    public Optional<EmailAddress> issue(String emailKey, String token, Instant expiresAt, boolean canSend) {
         return jdbc.sql("""
             WITH target AS (
-                SELECT id, email FROM accounts.account WHERE email_key = :emailKey
+                SELECT id, email FROM accounts.account WHERE email_key = :emailKey AND :canSend
             ), issued AS (
                 INSERT INTO accounts.password_reset_link (digest, account_id, expires_at)
                 SELECT :digest, id, :expiresAt FROM target
@@ -31,6 +31,7 @@ public class PasswordResetLinks {
             .param("emailKey", emailKey)
             .param("digest", Secrets.digest(token))
             .param("expiresAt", expiresAt.atOffset(ZoneOffset.UTC))
+            .param("canSend", canSend)
             .query((result, row) -> new EmailAddress(result.getString("email")))
             .optional();
     }

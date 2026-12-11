@@ -10,6 +10,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -62,8 +65,13 @@ class SessionIT {
         properties.add("spring.mail.host", mailpit::getHost);
         properties.add("spring.mail.port", () -> mailpit.getMappedPort(1025));
         properties.add("tandaan.public-origin", () -> "https://localhost:8443");
+        properties.add("tandaan.accounts.email-address-cooldown", () -> "45s");
+        properties.add("tandaan.accounts.email-address-window", () -> "45m");
+        properties.add("tandaan.accounts.email-address-max-requests", () -> 4);
         properties.add("tandaan.accounts.email-ip-max-requests", () -> 10);
+        properties.add("tandaan.accounts.email-ip-window", () -> "45m");
         properties.add("tandaan.accounts.password-reset-ip-max-requests", () -> 7);
+        properties.add("tandaan.accounts.password-reset-ip-window", () -> "45m");
         properties.add("tandaan.accounts.sign-in-ip-max-requests", () -> 8);
         properties.add("tandaan.accounts.sign-in-ip-window", () -> "2m");
         properties.add("tandaan.accounts.sign-in-max-failures", () -> 2);
@@ -178,22 +186,27 @@ class SessionIT {
             var browser = signUp(client, email);
             var cooldown = requestReset(client, browser, email.toUpperCase(Locale.ROOT));
             assertThat(cooldown.statusCode()).isEqualTo(202);
-            for (int count = 2; count <= 5; count++) {
-                CLOCK.advance(Duration.ofMinutes(1));
+            CLOCK.advance(Duration.ofSeconds(44));
+            assertSameNeutralResponse(cooldown, requestReset(client, browser, email));
+            CLOCK.advance(Duration.ofSeconds(1));
+            assertSameNeutralResponse(cooldown, requestReset(client, browser, email));
+            waitForLink(client, email, 2, "/reset-password#");
+            for (int count = 3; count <= 4; count++) {
+                CLOCK.advance(Duration.ofSeconds(45));
                 assertSameNeutralResponse(cooldown, requestReset(client, browser, email));
                 waitForLink(client, email, count, "/reset-password#");
             }
-            CLOCK.advance(Duration.ofMinutes(1));
+            CLOCK.advance(Duration.ofSeconds(45));
             assertSameNeutralResponse(cooldown, requestReset(client, browser, email));
             assertSameNeutralResponse(cooldown, requestReset(client, browser, "other-reset-budget@example.com"));
             assertProblem(requestReset(client, browser, email), 429, "rate-limited");
             assertThat(requestEmail(client, browser, "separate-verification-allowance@example.com").statusCode())
                 .isEqualTo(202);
-            assertThat(messages(client, email)).hasSize(5);
+            assertThat(messages(client, email)).hasSize(4);
 
-            CLOCK.advance(Duration.ofMinutes(55));
+            CLOCK.advance(Duration.ofMinutes(42));
             assertSameNeutralResponse(cooldown, requestReset(client, browser, email));
-            waitForLink(client, email, 6, "/reset-password#");
+            waitForLink(client, email, 5, "/reset-password#");
         }
     }
 
@@ -228,25 +241,33 @@ class SessionIT {
 
     @Test
     void anOldPasswordCannotLeaveAnActiveSessionWhenSignInAndResetOverlap() throws Exception {
-        try (var client = HttpClient.newHttpClient()) {
+        try (var client = HttpClient.newHttpClient();
+             var gate = openDatabaseConnection();
+             var observer = openDatabaseConnection()) {
             String email = "racing-password-reset@example.com";
+            String oldPassword = "This paper plane has a blue wing";
+            String newPassword = "A new passphrase for the hillside";
             var target = signUp(client, email);
             var signingIn = csrf(client, null);
+            assertProblem(signIn(client, signingIn, email, "A different passphrase for the hillside"),
+                401, "invalid-credentials");
             CLOCK.advance(Duration.ofMinutes(1));
             assertThat(requestReset(client, target, email).statusCode()).isEqualTo(202);
             String token = token(waitForLink(client, email, 2, "/reset-password#"));
-            String newPassword = "A new passphrase for the hillside";
 
+            // Hold the failed-attempt row so sign-in pauses after checking credentials, before creating its session.
+            int gatePid = lockFailedSignIn(gate, email);
             var signIn = client.sendAsync(post("/api/auth/sign-in", signingIn, Map.of(
-                "email", email, "password", "This paper plane has a blue wing")), HttpResponse.BodyHandlers.ofString());
+                "email", email, "password", oldPassword)), HttpResponse.BodyHandlers.ofString());
+            int signInPid = waitForBlockedQuery(observer, gatePid, "DELETE FROM accounts.sign_in_attempt%");
             var reset = client.sendAsync(resetCompletion(target, token, newPassword), HttpResponse.BodyHandlers.ofString());
-            assertThat(reset.get(10, TimeUnit.SECONDS).statusCode()).isEqualTo(204);
+            waitForBlockedQuery(observer, signInPid, "UPDATE accounts.account SET password_hash%");
+            gate.commit();
+
             var result = signIn.get(10, TimeUnit.SECONDS);
-            if (result.statusCode() == 200) {
-                assertSignedOut(client, sessionCookie(result));
-            } else {
-                assertProblem(result, 401, "invalid-credentials");
-            }
+            assertSetup(result, email);
+            assertThat(reset.get(10, TimeUnit.SECONDS).statusCode()).isEqualTo(204);
+            assertSignedOut(client, sessionCookie(result));
             assertSignedOut(client, target.cookie());
             assertSetup(signIn(client, csrf(client, null), email, newPassword), email);
         }
@@ -483,28 +504,28 @@ class SessionIT {
     }
 
     @Test
-    void enforcesTheFiveEmailRollingWindowAndTheConfiguredIpBudget() throws Exception {
+    void enforcesTheConfiguredAddressRollingWindowAndIpBudget() throws Exception {
         try (var client = HttpClient.newHttpClient()) {
             var browser = csrf(client, null);
             String address = "address-limit@example.com";
-            for (int count = 1; count <= 5; count++) {
+            for (int count = 1; count <= 4; count++) {
                 assertThat(requestEmail(client, browser, address).statusCode()).isEqualTo(202);
                 waitForLink(client, address, count);
                 CLOCK.advance(Duration.ofMinutes(1));
             }
             var limitedAddress = requestEmail(client, browser, address);
             assertThat(limitedAddress.statusCode()).isEqualTo(202);
-            for (int count = 1; count <= 4; count++) {
+            for (int count = 1; count <= 5; count++) {
                 assertSameNeutralResponse(limitedAddress, requestEmail(client, browser, "ip-limit-" + count + "@example.com"));
             }
             var limitedIp = requestEmail(client, browser, "new-after-limit@example.com");
             assertThat(limitedIp.statusCode()).isEqualTo(429);
             assertThat(JSON.readTree(limitedIp.body()).path("type").asString()).isEqualTo("/api/problems/rate-limited");
-            assertThat(messages(client, address)).hasSize(5);
+            assertThat(messages(client, address)).hasSize(4);
 
-            CLOCK.advance(Duration.ofMinutes(55));
+            CLOCK.advance(Duration.ofMinutes(41));
             assertThat(requestEmail(client, browser, address).statusCode()).isEqualTo(202);
-            waitForLink(client, address, 6);
+            waitForLink(client, address, 5);
         }
     }
 
@@ -599,6 +620,42 @@ class SessionIT {
             .orElse(cookie);
         assertThat(sessionCookie).startsWith("__Host-tandaan-session=");
         return new Browser(sessionCookie, JSON.readTree(response.body()).path("token").asString());
+    }
+
+    private static Connection openDatabaseConnection() throws SQLException {
+        return DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+    }
+
+    private static int lockFailedSignIn(Connection gate, String email) throws SQLException {
+        gate.setAutoCommit(false);
+        try (var lock = gate.prepareStatement("""
+            SELECT pg_backend_pid() FROM accounts.sign_in_attempt
+            WHERE subject = sha256(convert_to(?, 'UTF8'))
+            FOR UPDATE
+            """)) {
+            lock.setString(1, email);
+            try (var held = lock.executeQuery()) {
+                assertThat(held.next()).isTrue();
+                return held.getInt(1);
+            }
+        }
+    }
+
+    private static int waitForBlockedQuery(Connection observer, int blockerPid, String query) {
+        return await().alias(query + " blocked by PostgreSQL backend " + blockerPid)
+            .atMost(Duration.ofSeconds(8))
+            .until(() -> {
+                try (var statement = observer.prepareStatement("""
+                    SELECT pid FROM pg_stat_activity
+                    WHERE query LIKE ? AND ? = ANY(pg_blocking_pids(pid))
+                    """)) {
+                    statement.setString(1, query);
+                    statement.setInt(2, blockerPid);
+                    try (var result = statement.executeQuery()) {
+                        return result.next() ? result.getInt(1) : 0;
+                    }
+                }
+            }, pid -> pid != 0);
     }
 
     private HttpResponse<String> requestEmail(HttpClient client, Browser browser, String email) throws Exception {

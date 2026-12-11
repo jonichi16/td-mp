@@ -21,7 +21,9 @@ Import the certificate into your browser’s trusted CA store, or your OS trust 
 
 Open the [Mailpit inbox](http://localhost:8025) to view local mail. The backend uses Mailpit SMTP on `127.0.0.1:1025`. PostgreSQL is on `127.0.0.1:5432` and retains development data in the `postgres-data` volume. To shut down, press Ctrl+C in the `pnpm dev` terminal and run `docker compose stop` to stop the containers while retaining the volumes.
 
-Signup, verification resend, and password reset share an allowance of one link email per address every 60 seconds and five per hour. Verification and password reset each allow 30 requests per IP in one hour by default. Configure the verification limit with `TANDAAN_SIGNUP_IP_MAX_REQUESTS` and `TANDAAN_SIGNUP_IP_WINDOW`, and the reset limit with `TANDAAN_PASSWORD_RESET_IP_MAX_REQUESTS` and `TANDAAN_PASSWORD_RESET_IP_WINDOW`. The backend uses the client address forwarded by Caddy. Route public traffic through the proxy.
+Signup, verification resend, and password reset share an allowance of one link email per address every 60 seconds and five per rolling hour by default. Set `TANDAAN_EMAIL_ADDRESS_COOLDOWN`, `TANDAAN_EMAIL_ADDRESS_WINDOW`, and `TANDAAN_EMAIL_ADDRESS_MAX_REQUESTS` to change that allowance.
+
+Verification and password reset each allow 30 requests per IP in one hour by default. Configure the verification limit with `TANDAAN_SIGNUP_IP_MAX_REQUESTS` and `TANDAAN_SIGNUP_IP_WINDOW`, and the reset limit with `TANDAAN_PASSWORD_RESET_IP_MAX_REQUESTS` and `TANDAAN_PASSWORD_RESET_IP_WINDOW`. Use durations such as `60s` or `1h`. The backend uses the client address forwarded by Caddy. Route public traffic through the proxy.
 
 ## Workspace checks
 

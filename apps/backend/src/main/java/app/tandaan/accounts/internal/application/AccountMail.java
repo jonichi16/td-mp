@@ -1,6 +1,7 @@
 package app.tandaan.accounts.internal.application;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import org.slf4j.Logger;
@@ -37,24 +38,24 @@ class AccountMail {
         this.from = from;
     }
 
-    void verificationLink(EmailAddress email, String token) {
+    void verificationLink(EmailAddress email, String token, Duration lifetime) {
         sendAfterCommit(email, "Verify your Tandaan email address", """
             Open this link to choose a password and create your Tandaan Account.
 
             %s
 
-            The link expires in 24 hours. If you did not request it, you can ignore this email.
-            """.formatted(origin.resolve("/verify-email#" + token)));
+            The link expires in %d hours. If you did not request it, you can ignore this email.
+            """.formatted(origin.resolve("/verify-email#" + token), lifetime.toHours()));
     }
 
-    void passwordResetLink(EmailAddress email, String token) {
+    void passwordResetLink(EmailAddress email, String token, Duration lifetime) {
         sendAfterCommit(email, "Reset your Tandaan password", """
             Open this link to reset your Tandaan password.
 
             %s
 
-            The link expires in 30 minutes. If you did not request it, you can ignore this email.
-            """.formatted(origin.resolve("/reset-password#" + token)));
+            The link expires in %d minutes. If you did not request it, you can ignore this email.
+            """.formatted(origin.resolve("/reset-password#" + token), lifetime.toMinutes()));
     }
 
     void passwordResetConfirmation(EmailAddress email) {

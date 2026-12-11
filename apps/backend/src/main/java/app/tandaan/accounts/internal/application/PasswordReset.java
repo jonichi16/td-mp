@@ -5,7 +5,6 @@ import app.tandaan.accounts.internal.persistence.BrowserSessions;
 import app.tandaan.accounts.internal.persistence.EmailRequestLimits;
 import app.tandaan.accounts.internal.persistence.PasswordResetLinks;
 import java.time.Clock;
-import java.time.Duration;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,25 +27,6 @@ public class PasswordReset {
         this.accounts = accounts;
         this.passwords = passwords;
         this.sessions = sessions;
-    }
-
-    @Transactional
-    public boolean requestLink(EmailAddress email, String clientIp) {
-        if (!limits.allowPasswordResetIp(clientIp, clock.instant())) {
-            return false;
-        }
-        String key = email.key();
-        limits.lockAddress(key);
-        var now = clock.instant();
-        if (limits.canSendToAddress(key, now)) {
-            String token = Secrets.randomToken();
-            links.issue(key, token, now.plus(Duration.ofMinutes(30)))
-                .ifPresent(verifiedAddress -> {
-                    limits.recordAddressEmail(key, now);
-                    mail.passwordResetLink(verifiedAddress, token);
-                });
-        }
-        return true;
     }
 
     @Transactional
