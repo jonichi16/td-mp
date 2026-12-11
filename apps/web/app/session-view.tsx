@@ -8,6 +8,7 @@ import { SignupForm } from "./account-link-request-form";
 import { useBrowserSession } from "./session-boundary";
 import { SessionCheck } from "./session-check";
 import { TimeZoneForm } from "./time-zone-form";
+import { TimerPanel } from "./timer-panel";
 
 export function SessionView() {
   const { session, account, status } = useBrowserSession();
@@ -86,7 +87,10 @@ function PrivateAccount({
       {session.state === "setupRequired" ? (
         <TimeZoneForm signal={signal} />
       ) : (
-        <p>{session.timeZone}</p>
+        <>
+          <p>{session.timeZone}</p>
+          <TimerPanel signal={signal} />
+        </>
       )}
       {error && <p role="alert">{error}</p>}
       <Button disabled={pending} onClick={leaveAccount}>

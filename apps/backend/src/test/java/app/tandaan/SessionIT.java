@@ -1,6 +1,7 @@
 package app.tandaan;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import app.tandaan.tracking.internal.AccountAccessTestController;
@@ -13,9 +14,11 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -24,6 +27,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -607,6 +611,368 @@ class SessionIT {
 
     private HttpRequest.Builder request(String path) {
         return HttpRequest.newBuilder(URI.create("http://localhost:" + port + path));
+    }
+
+    @Test
+    void startsOneTimerAndReturnsItToTheSameAccount() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            String email = "timer-start@example.com";
+            var account = signUp(client, email);
+            var current = "/api/timers/current";
+            assertProblem(client.send(request(current).build(), HttpResponse.BodyHandlers.ofString()),
+                401, "authentication-required");
+            assertProblem(trackingAccess(client, account, current), 403, "setup-required");
+            assertThat(setTimeZone(client, account, "Asia/Manila").statusCode()).isEqualTo(200);
+
+            var initial = timerResponse(trackingAccess(client, account, current));
+            assertThat(initial.required("runningTimer").isNull()).isTrue();
+            assertThat(Instant.parse(initial.required("serverNow").asString())).isNotNull();
+
+            var start = startTimer(account, UUID.randomUUID());
+            assertProblem(client.send(post("/api/timers/start", account, Map.of("actionId", "1-1-1-1-1")),
+                HttpResponse.BodyHandlers.ofString()), 400, "malformed-request");
+            assertProblem(client.send(request("/api/timers/start").header("Cookie", account.cookie())
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString()),
+                403, "csrf-rejected");
+            var accepted = timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()));
+            assertThat(UUID.fromString(accepted.required("timerId").asString())).isNotNull();
+            var running = timerResponse(trackingAccess(client, account, current));
+            assertThat(running.required("runningTimer")).isEqualTo(accepted);
+            assertThat(Instant.parse(running.required("serverNow").asString()))
+                .isAfterOrEqualTo(Instant.parse(accepted.required("startedAt").asString()));
+
+            var leave = request("/api/auth/sign-out").header("Cookie", account.cookie())
+                .header("X-CSRF-TOKEN", account.csrf()).POST(HttpRequest.BodyPublishers.noBody()).build();
+            assertThat(client.send(leave, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(204);
+            assertProblem(trackingAccess(client, account, current), 401, "authentication-required");
+            var signIn = signIn(client, csrf(client, null), email, "This paper plane has a blue wing");
+            assertThat(signIn.statusCode()).isEqualTo(200);
+            Browser returning = csrf(client, sessionCookie(signIn));
+            assertThat(timerResponse(trackingAccess(client, returning, current)).required("runningTimer"))
+                .isEqualTo(accepted);
+        }
+    }
+
+    @Test
+    void savesOneEntryAndReplaysOriginalOutcomesWithoutStoppingANewerTimer() throws Exception {
+        try (var client = HttpClient.newHttpClient(); var connection = openDatabaseConnection()) {
+            var account = readyAccount(client, "timer-stop@example.com");
+            var start = startTimer(account, UUID.randomUUID());
+            var started = timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()));
+            var anotherStart = startTimer(account, UUID.randomUUID());
+            assertThat(timerResponse(client.send(anotherStart, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
+
+            var stop = stopTimer(account, started.required("timerId").asString());
+            var stopped = timerResponse(client.send(stop, HttpResponse.BodyHandlers.ofString()));
+            assertThat(stopped.required("timerId")).isEqualTo(started.required("timerId"));
+            assertThat(stopped.required("startedAt")).isEqualTo(started.required("startedAt"));
+            assertThat(Instant.parse(stopped.required("stoppedAt").asString()))
+                .isAfter(Instant.parse(stopped.required("startedAt").asString()));
+            assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer")
+                .isNull()).isTrue();
+
+            try (var entries = connection.prepareStatement("""
+                SELECT entry_id, start_at, end_at, description, version
+                FROM tracking.time_entry WHERE account_id = (SELECT id FROM accounts.account WHERE email = ?)
+                """)) {
+                entries.setString(1, "timer-stop@example.com");
+                try (var row = entries.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getObject("entry_id", UUID.class).toString())
+                        .isEqualTo(stopped.required("timeEntryId").asString());
+                    assertThat(row.getTimestamp("start_at").toInstant())
+                        .isEqualTo(Instant.parse(stopped.required("startedAt").asString()));
+                    assertThat(row.getTimestamp("end_at").toInstant())
+                        .isEqualTo(Instant.parse(stopped.required("stoppedAt").asString()));
+                    assertThat(row.getString("description")).isNull();
+                    assertThat(row.getLong("version")).isEqualTo(1);
+                    assertThat(row.next()).isFalse();
+                }
+            }
+
+            // History can remove a Time Entry independently of the original Stop outcome.
+            try (var delete = connection.prepareStatement("DELETE FROM tracking.time_entry WHERE entry_id = ?")) {
+                delete.setObject(1, UUID.fromString(stopped.required("timeEntryId").asString()));
+                assertThat(delete.executeUpdate()).isEqualTo(1);
+            }
+
+            var newer = timerResponse(client.send(startTimer(account, UUID.randomUUID()), HttpResponse.BodyHandlers.ofString()));
+            assertThat(newer.required("timerId")).isNotEqualTo(started.required("timerId"));
+            assertThat(timerResponse(client.send(stop, HttpResponse.BodyHandlers.ofString()))).isEqualTo(stopped);
+            assertThat(timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
+            assertThat(timerResponse(client.send(anotherStart, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
+            assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
+                .isEqualTo(newer);
+        }
+    }
+
+    @Test
+    void serializesConcurrentFirstStartsAndStopsWhileAnotherAccountWritesIndependently() throws Exception {
+        try (var client = HttpClient.newHttpClient();
+             var gate = openDatabaseConnection();
+             var observer = openDatabaseConnection()) {
+            String email = "timer-concurrent@example.com";
+            var account = readyAccount(client, email);
+            var other = readyAccount(client, "timer-isolated@example.com");
+            UUID accountId = accountId(observer, email);
+            UUID actionId = UUID.randomUUID();
+
+            int gatePid = lockTrackingWrite(gate, accountId, "SELECT pg_backend_pid() FROM accounts.account WHERE id = ? FOR UPDATE");
+            var first = client.sendAsync(startTimer(account, actionId), HttpResponse.BodyHandlers.ofString());
+            int firstPid = waitForBlockedQuery(observer, gatePid, "INSERT INTO tracking.account_lock%");
+            var second = client.sendAsync(startTimer(account, UUID.randomUUID()), HttpResponse.BodyHandlers.ofString());
+            waitForBlockedQuery(observer, firstPid, "INSERT INTO tracking.account_lock%");
+
+            var otherStarted = timerResponse(client.sendAsync(startTimer(other, actionId), HttpResponse.BodyHandlers.ofString())
+                .get(10, TimeUnit.SECONDS));
+            Instant readyToUnlock = databaseNow(observer);
+            gate.commit();
+
+            var started = timerResponse(first.get(10, TimeUnit.SECONDS));
+            assertThat(timerResponse(second.get(10, TimeUnit.SECONDS))).isEqualTo(started);
+            assertThat(Instant.parse(started.required("startedAt").asString())).isAfterOrEqualTo(readyToUnlock);
+            String timerId = started.required("timerId").asString();
+            assertThat(otherStarted.required("timerId").asString()).isNotEqualTo(timerId);
+            var crossAccountStop = stopTimer(other, timerId);
+            var missing = client.send(crossAccountStop, HttpResponse.BodyHandlers.ofString());
+            assertProblem(missing, 404, "not-found");
+
+            gatePid = lockTrackingWrite(gate, accountId,
+                "SELECT pg_backend_pid() FROM tracking.account_lock WHERE account_id = ? FOR UPDATE");
+            var stop = stopTimer(account, timerId);
+            var stopping = client.sendAsync(stop, HttpResponse.BodyHandlers.ofString());
+            int stoppingPid = waitForBlockedQuery(observer, gatePid, "SELECT account_id FROM tracking.account_lock%");
+            var alsoStopping = client.sendAsync(stop, HttpResponse.BodyHandlers.ofString());
+            waitForBlockedQuery(observer, stoppingPid, "SELECT account_id FROM tracking.account_lock%");
+            readyToUnlock = databaseNow(observer);
+            gate.commit();
+
+            var stopped = timerResponse(stopping.get(10, TimeUnit.SECONDS));
+            assertThat(timerResponse(alsoStopping.get(10, TimeUnit.SECONDS))).isEqualTo(stopped);
+            assertThat(Instant.parse(stopped.required("stoppedAt").asString())).isAfterOrEqualTo(readyToUnlock);
+            assertThat(countTimeEntries(observer, accountId)).isEqualTo(1);
+            var foreignReplay = client.send(crossAccountStop, HttpResponse.BodyHandlers.ofString());
+            assertProblem(foreignReplay, 404, "not-found");
+            assertThat(foreignReplay.body()).isEqualTo(missing.body());
+            assertThat(timerResponse(trackingAccess(client, other, "/api/timers/current")).required("runningTimer"))
+                .isEqualTo(otherStarted);
+        }
+    }
+
+    @Test
+    void aClockBehindTheLatestEntryAllowsTheSameStartToRetry() throws Exception {
+        try (var client = HttpClient.newHttpClient(); var database = openDatabaseConnection()) {
+            String email = "timer-start-clock@example.com";
+            var account = readyAccount(client, email);
+            UUID accountId = accountId(database, email);
+            UUID entryId = UUID.randomUUID();
+            updateTracking(database, "INSERT INTO tracking.account_lock VALUES (?)", accountId);
+            updateTracking(database, """
+                INSERT INTO tracking.time_entry (account_id, entry_id, start_at, end_at)
+                VALUES (?, ?, clock_timestamp() - interval '1 day', clock_timestamp() + interval '1 day')
+                """, accountId, entryId);
+
+            var start = startTimer(account, UUID.randomUUID());
+            assertProblem(client.send(start, HttpResponse.BodyHandlers.ofString()), 503, "retryable-clock");
+            assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer")
+                .isNull()).isTrue();
+            assertThat(countTimeEntries(database, accountId)).isEqualTo(1);
+
+            updateTracking(database, "DELETE FROM tracking.time_entry WHERE account_id = ? AND entry_id = ?", accountId, entryId);
+            var started = timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()));
+            assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
+                .isEqualTo(started);
+        }
+    }
+
+    @Test
+    void aClockBehindTheRunningTimerAllowsTheSameStopToRetry() throws Exception {
+        try (var client = HttpClient.newHttpClient(); var database = openDatabaseConnection()) {
+            String email = "timer-stop-clock@example.com";
+            var account = readyAccount(client, email);
+            UUID accountId = accountId(database, email);
+            UUID timerId = UUID.randomUUID();
+            updateTracking(database, "INSERT INTO tracking.account_lock VALUES (?)", accountId);
+            updateTracking(database, """
+                INSERT INTO tracking.timer_run (account_id, timer_id, started_at)
+                VALUES (?, ?, clock_timestamp() + interval '1 day')
+                """, accountId, timerId);
+            var original = timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer");
+            var stop = stopTimer(account, timerId.toString());
+            assertProblem(client.send(stop, HttpResponse.BodyHandlers.ofString()), 503, "retryable-clock");
+            assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
+                .isEqualTo(original);
+            assertThat(countTimeEntries(database, accountId)).isZero();
+
+            // Restore the relative ordering after simulating a database clock that moved backwards.
+            updateTracking(database, """
+                UPDATE tracking.timer_run SET started_at = clock_timestamp() - interval '1 second'
+                WHERE account_id = ? AND timer_id = ?
+                """, accountId, timerId);
+            var stopped = timerResponse(client.send(stop, HttpResponse.BodyHandlers.ofString()));
+            assertThat(stopped.required("timerId").asString()).isEqualTo(timerId.toString());
+            assertThat(countTimeEntries(database, accountId)).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void rollsBackStopWhenSavingTheTimeEntryFails() throws Exception {
+        try (var client = HttpClient.newHttpClient(); var database = openDatabaseConnection()) {
+            String email = "timer-stop-rollback@example.com";
+            var account = readyAccount(client, email);
+            UUID accountId = accountId(database, email);
+            var start = startTimer(account, UUID.randomUUID());
+            var started = timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()));
+            UUID existingEntry = UUID.randomUUID();
+            // Bypass the application invariant to make PostgreSQL reject the new Time Entry.
+            updateTracking(database, """
+                INSERT INTO tracking.time_entry (account_id, entry_id, start_at, end_at)
+                VALUES (?, ?, ?, clock_timestamp() + interval '1 hour')
+                """, accountId, existingEntry, OffsetDateTime.parse(started.required("startedAt").asString()));
+            var stop = stopTimer(account, started.required("timerId").asString());
+
+            assertThat(client.send(stop, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(500);
+            assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
+                .isEqualTo(started);
+            assertThat(timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
+            assertThat(countTimeEntries(database, accountId)).isEqualTo(1);
+
+            updateTracking(database, "DELETE FROM tracking.time_entry WHERE account_id = ? AND entry_id = ?",
+                accountId, existingEntry);
+            assertThat(timerResponse(client.send(stop, HttpResponse.BodyHandlers.ofString())).required("timeEntryId").asString())
+                .isNotEqualTo(existingEntry.toString());
+            assertThat(countTimeEntries(database, accountId)).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void upgradesAnExistingAccountsDatabaseWithTrackingConstraints() throws Exception {
+        try (var database = openDatabaseConnection(); var statement = database.createStatement()) {
+            statement.execute("CREATE DATABASE tracking_upgrade");
+        }
+        String url = "jdbc:postgresql://%s:%d/tracking_upgrade".formatted(postgres.getHost(), postgres.getMappedPort(5432));
+        Flyway.configure().dataSource(url, postgres.getUsername(), postgres.getPassword()).target("5").load().migrate();
+
+        try (var database = DriverManager.getConnection(url, postgres.getUsername(), postgres.getPassword());
+             var statement = database.createStatement()) {
+            UUID accountId = UUID.randomUUID();
+            UUID otherId = UUID.randomUUID();
+            UUID timerId = UUID.randomUUID();
+            updateTracking(database, "INSERT INTO accounts.account VALUES (?, ?, ?, 'existing-hash', 'Asia/Manila')",
+                accountId, "old@example.com", "old@example.com");
+            updateTracking(database, "INSERT INTO accounts.account VALUES (?, ?, ?, 'existing-hash', 'Asia/Manila')",
+                otherId, "other@example.com", "other@example.com");
+
+            Flyway.configure().dataSource(url, postgres.getUsername(), postgres.getPassword()).load().migrate();
+            assertSqlState(statement, "INSERT INTO tracking.account_lock VALUES (gen_random_uuid())", "23503");
+            updateTracking(database, "INSERT INTO tracking.account_lock VALUES (?), (?)", accountId, otherId);
+            updateTracking(database, """
+                INSERT INTO tracking.timer_run (account_id, timer_id, started_at) VALUES (?, ?, clock_timestamp())
+                """, accountId, timerId);
+            assertSqlState(statement, """
+                INSERT INTO tracking.timer_run (account_id, timer_id, started_at)
+                VALUES ('%s', gen_random_uuid(), clock_timestamp())
+                """.formatted(accountId), "23505");
+            assertSqlState(statement, """
+                UPDATE tracking.timer_run SET stopped_at = started_at, time_entry_id = gen_random_uuid()
+                WHERE account_id = '%s'
+                """.formatted(accountId), "23514");
+            assertSqlState(statement, """
+                UPDATE tracking.timer_run SET stopped_at = started_at + interval '1 second'
+                WHERE account_id = '%s'
+                """.formatted(accountId), "23514");
+            assertSqlState(statement, """
+                INSERT INTO tracking.timer_start_receipt VALUES ('%s', gen_random_uuid(), '%s')
+                """.formatted(otherId, timerId), "23503");
+
+            String entry = """
+                INSERT INTO tracking.time_entry (account_id, entry_id, start_at, end_at, version)
+                VALUES ('%s', gen_random_uuid(), '2026-01-01T00:00:%sZ', '2026-01-01T00:00:%sZ', %d)
+                """;
+            assertThat(statement.executeUpdate(entry.formatted(accountId, "01.000001", "02.000001", 1))).isEqualTo(1);
+            assertThat(statement.executeUpdate(entry.formatted(accountId, "02.000001", "03.000001", 1))).isEqualTo(1);
+            assertThat(statement.executeUpdate(entry.formatted(otherId, "01.000001", "03.000001", 1))).isEqualTo(1);
+            assertSqlState(statement, entry.formatted(accountId, "02.000000", "02.000002", 1), "23P01");
+            assertSqlState(statement, entry.formatted(accountId, "04", "04", 1), "23514");
+            assertSqlState(statement, entry.formatted(accountId, "04", "05", 0), "23514");
+        }
+    }
+
+    private static void assertSqlState(Statement statement, String sql, String expected) {
+        assertThatThrownBy(() -> statement.executeUpdate(sql))
+            .isInstanceOfSatisfying(SQLException.class, error -> assertThat(error.getSQLState()).isEqualTo(expected));
+    }
+
+    private static void updateTracking(Connection connection, String sql, Object... parameters) throws SQLException {
+        try (var statement = connection.prepareStatement(sql)) {
+            for (int index = 0; index < parameters.length; index++) {
+                statement.setObject(index + 1, parameters[index]);
+            }
+            statement.executeUpdate();
+        }
+    }
+
+    private static UUID accountId(Connection database, String email) throws SQLException {
+        try (var lookup = database.prepareStatement("SELECT id FROM accounts.account WHERE email = ?")) {
+            lookup.setString(1, email);
+            try (var row = lookup.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return row.getObject(1, UUID.class);
+            }
+        }
+    }
+
+    private static long countTimeEntries(Connection database, UUID accountId) throws SQLException {
+        try (var count = database.prepareStatement("SELECT count(*) FROM tracking.time_entry WHERE account_id = ?")) {
+            count.setObject(1, accountId);
+            try (var row = count.executeQuery()) {
+                row.next();
+                return row.getLong(1);
+            }
+        }
+    }
+
+    private static int lockTrackingWrite(Connection gate, UUID accountId, String sql) throws SQLException {
+        gate.setAutoCommit(false);
+        try (var lock = gate.prepareStatement(sql)) {
+            lock.setObject(1, accountId);
+            try (var held = lock.executeQuery()) {
+                assertThat(held.next()).isTrue();
+                return held.getInt(1);
+            }
+        }
+    }
+
+    private static Instant databaseNow(Connection database) throws SQLException {
+        try (var statement = database.createStatement();
+             var row = statement.executeQuery("SELECT clock_timestamp()")) {
+            row.next();
+            return row.getTimestamp(1).toInstant();
+        }
+    }
+
+    private Browser readyAccount(HttpClient client, String email) throws Exception {
+        var account = signUp(client, email);
+        assertThat(setTimeZone(client, account, "Asia/Manila").statusCode()).isEqualTo(200);
+        return account;
+    }
+
+    private HttpRequest startTimer(Browser browser, UUID actionId) {
+        return post("/api/timers/start", browser, Map.of("actionId", actionId.toString()));
+    }
+
+    private HttpRequest stopTimer(Browser browser, String timerId) {
+        return request("/api/timers/" + timerId + "/stop")
+            .header("Cookie", browser.cookie())
+            .header("X-CSRF-TOKEN", browser.csrf())
+            .POST(HttpRequest.BodyPublishers.noBody())
+            .build();
+    }
+
+    private static JsonNode timerResponse(HttpResponse<String> response) {
+        assertThat(response.statusCode()).withFailMessage(response.body()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
+        return JSON.readTree(response.body());
     }
 
     private Browser csrf(HttpClient client, String cookie) throws Exception {

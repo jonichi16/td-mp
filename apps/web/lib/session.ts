@@ -1,7 +1,7 @@
 import axios from "axios";
 import { z } from "zod";
+import { api } from "./api";
 
-const api = axios.create({ baseURL: "/api" });
 const sessionTimeout = 15_000;
 const setupRequiredSchema = z.object({
   state: z.literal("setupRequired"),

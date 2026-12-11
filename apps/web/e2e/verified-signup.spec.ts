@@ -756,3 +756,118 @@ test("reports the browser’s current Account when another tab signs in during a
   await page.getByRole("link", { name: "Continue to time-zone setup" }).click();
   await expect(page.getByText(otherEmail, { exact: true })).toBeVisible();
 });
+
+test("sees the running Timer in a second tab and stops it over HTTPS", async ({
+  page,
+  request,
+  context,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await createAccount(
+    page,
+    request,
+    "shared-timer@example.com",
+    "Watch the morning mist lift from the reeds",
+  );
+  await page.getByLabel("Time zone", { exact: true }).fill("Asia/Manila");
+  await page.getByRole("button", { name: "Save time zone" }).click();
+  const start = page.getByRole("button", { name: "Start", exact: true });
+  await expect(start).toBeEnabled();
+  await start.press("Enter");
+  await expect(page.getByText("Running", { exact: true })).toBeVisible();
+
+  const secondTab = await context.newPage();
+  await secondTab.setViewportSize({ width: 390, height: 844 });
+  await secondTab.goto("/");
+  await secondTab.reload();
+  await expect(secondTab.getByText("Running", { exact: true })).toBeVisible();
+
+  const stopped = secondTab.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      /\/api\/timers\/[^/]+\/stop$/.test(response.url()),
+  );
+  const stop = secondTab.getByRole("button", { name: "Stop", exact: true });
+  await expect(stop).toBeEnabled();
+  await stop.press("Enter");
+  const response = await stopped;
+  expect(new URL(response.url()).protocol).toBe("https:");
+  expect(response.status()).toBe(200);
+  expect((await response.json()).timeEntryId).toMatch(/^[0-9a-f-]{36}$/);
+  await expect(secondTab.getByText("Time Entry saved.")).toBeVisible();
+  await expect(secondTab.getByText("Stopped", { exact: true })).toBeVisible();
+
+  await page.evaluate(() => window.dispatchEvent(new FocusEvent("focus")));
+  await expect(start).toBeEnabled();
+  await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
+});
+
+test("replays uncertain Timer actions and keeps the save confirmation if refresh fails", async ({
+  page,
+  request,
+  context,
+}) => {
+  await createAccount(
+    page,
+    request,
+    "retry-shared-timer@example.com",
+    "Follow the river past the hillside",
+  );
+  await page.getByLabel("Time zone", { exact: true }).fill("Asia/Manila");
+  await page.getByRole("button", { name: "Save time zone" }).click();
+  const start = page.getByRole("button", { name: "Start", exact: true });
+  await expect(start).toBeEnabled();
+
+  await context.setOffline(true);
+  await expect(start).toBeDisabled();
+  await context.setOffline(false);
+  await expect(start).toBeEnabled();
+
+  await page.route(
+    "**/api/timers/start",
+    async (route) => {
+      const result = await route.fetch();
+      expect(result.status()).toBe(200);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  const firstStart = page.waitForRequest("**/api/timers/start");
+  await start.click();
+  const originalStart = (await firstStart).postDataJSON();
+  const retryStart = page.getByRole("button", { name: "Retry Start" });
+  await expect(retryStart).toBeEnabled();
+  const repeatedStart = page.waitForRequest("**/api/timers/start");
+  await retryStart.click();
+  expect((await repeatedStart).postDataJSON()).toEqual(originalStart);
+  await expect(page.getByText("Running", { exact: true })).toBeVisible();
+
+  const stopPath = "**/api/timers/*/stop";
+  await page.route(
+    stopPath,
+    async (route) => {
+      const result = await route.fetch();
+      expect(result.status()).toBe(200);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  const firstStop = page.waitForRequest(stopPath);
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  const originalStop = (await firstStop).url();
+  const retryStop = page.getByRole("button", { name: "Retry Stop" });
+  await expect(retryStop).toBeEnabled();
+  await page.route("**/api/timers/current", (route) => route.abort());
+
+  const repeatedStop = page.waitForRequest(stopPath);
+  await retryStop.click();
+  expect((await repeatedStop).url()).toBe(originalStop);
+  await expect(page.getByText("Time Entry saved.")).toBeVisible();
+  const retryRefresh = page.getByRole("button", { name: "Retry refresh" });
+  await expect(retryRefresh).toBeVisible();
+
+  await page.unroute("**/api/timers/current");
+  await retryRefresh.click();
+  await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
+  await expect(page.getByText("Time Entry saved.")).toBeVisible();
+});
