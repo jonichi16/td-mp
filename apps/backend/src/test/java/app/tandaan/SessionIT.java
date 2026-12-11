@@ -906,6 +906,125 @@ class SessionIT {
         }
     }
 
+    @Test
+    void browsesSevenCalendarDaysWithClippedEntriesAndAccountScopedContinuation() throws Exception {
+        try (var client = HttpClient.newHttpClient(); var database = openDatabaseConnection()) {
+            var account = readyAccount(client, "history-owner@example.com");
+            readyAccount(client, "history-other@example.com");
+            UUID accountId = accountId(database, "history-owner@example.com");
+            UUID overnight = seedEntry(database, accountId, "2025-12-14T15:59:59.250000Z",
+                "2025-12-14T16:00:00.750000Z", "Overnight");
+            seedEntry(database, accountId, "2025-12-14T16:00:00.750000Z",
+                "2025-12-14T16:00:01.500000Z", "Adjacent");
+            seedEntry(database, accountId, "2025-12-08T15:58:00Z", "2025-12-08T16:00:00Z", null);
+            seedEntry(database, accountId(database, "history-other@example.com"),
+                "2025-12-07T15:00:00Z", "2025-12-07T16:00:00Z", "Private");
+
+            var page = timerResponse(trackingAccess(client, account, "/api/history?through=2025-12-15"));
+            assertThat(page.required("timeZone").asString()).isEqualTo("Asia/Manila");
+            assertThat(page.required("from").asString()).isEqualTo("2025-12-09");
+            assertThat(page.required("through").asString()).isEqualTo("2025-12-15");
+            assertThat(page.required("days").size()).isEqualTo(7);
+            var first = page.required("days").required(0);
+            assertThat(first.required("date").asString()).isEqualTo("2025-12-15");
+            assertThat(first.required("totalMicros").asLong()).isEqualTo(1_500_000);
+            var portions = first.required("portions");
+            assertThat(portions.size()).isEqualTo(2);
+            assertThat(portions.required(0).required("timeEntry").required("description").asString()).isEqualTo("Adjacent");
+            var morning = portions.required(1);
+            assertThat(morning.required("startAt").asString()).isEqualTo("2025-12-14T16:00:00Z");
+            assertThat(morning.required("durationMicros").asLong()).isEqualTo(750_000);
+            assertThat(morning.required("timeEntry")).isEqualTo(timerResponse(trackingAccess(client, account,
+                "/api/time-entries/" + overnight)));
+            var evening = page.required("days").required(1);
+            assertThat(evening.required("date").asString()).isEqualTo("2025-12-14");
+            assertThat(evening.required("totalMicros").asLong()).isEqualTo(750_000);
+            assertThat(evening.required("portions").required(0).required("endAt").asString())
+                .isEqualTo("2025-12-14T16:00:00Z");
+            var empty = page.required("days").required(6);
+            assertThat(empty.required("date").asString()).isEqualTo("2025-12-09");
+            assertThat(empty.required("totalMicros").asLong()).isZero();
+            assertThat(empty.required("portions").isEmpty()).isTrue();
+            assertThat(page.required("next")).isEqualTo(
+                JSON.createObjectNode().put("through", "2025-12-08").put("timeZone", "Asia/Manila"));
+
+            String continuation = "/api/history?through=2025-12-08&timeZone=Asia%2FManila";
+            var older = timerResponse(trackingAccess(client, account, continuation));
+            assertThat(older.required("days").required(0).required("totalMicros").asLong()).isEqualTo(120_000_000);
+            assertThat(older.required("days").required(1).required("portions").isEmpty()).isTrue();
+            assertThat(older.required("next").isNull()).isTrue();
+
+            assertThat(setTimeZone(client, account, "Pacific/Kiritimati").statusCode()).isEqualTo(200);
+            var invalidated = trackingAccess(client, account, continuation);
+            assertProblem(invalidated, 409, "time-zone-changed");
+            assertThat(JSON.readTree(invalidated.body()).required("currentTimeZone").asString()).isEqualTo("Pacific/Kiritimati");
+            var today = timerResponse(trackingAccess(client, account, "/api/history"));
+            assertThat(today.required("through").asString())
+                .isEqualTo(CLOCK.instant().atZone(ZoneId.of("Pacific/Kiritimati")).toLocalDate().toString());
+            var regrouped = timerResponse(trackingAccess(client, account, "/api/history?through=2025-12-15"));
+            assertThat(regrouped.required("days").required(0).required("totalMicros").asLong()).isEqualTo(2_250_000);
+            assertProblem(trackingAccess(client, account, "/api/history?through=2025-02-29"), 400, "malformed-request");
+            assertProblem(trackingAccess(client, account, "/api/history?through="), 400, "malformed-request");
+        }
+    }
+
+    @Test
+    void followsOffsetTransitionsWhenACalendarDayRecursOrIsSkipped() throws Exception {
+        try (var client = HttpClient.newHttpClient(); var database = openDatabaseConnection()) {
+            String email = "history-offsets@example.com";
+            var account = readyAccount(client, email);
+            UUID accountId = accountId(database, email);
+            assertThat(setTimeZone(client, account, "America/St_Johns").statusCode()).isEqualTo(200);
+            UUID repeated = seedEntry(database, accountId, "2010-11-07T02:29:00Z", "2010-11-07T03:31:00Z", "Recurring");
+            var page = timerResponse(trackingAccess(client, account, "/api/history?through=2010-11-13"));
+            assertThat(page.required("next").required("through").asString()).isEqualTo("2010-11-06");
+            var recurring = page.required("days").required(6);
+            assertThat(recurring.required("date").asString()).isEqualTo("2010-11-07");
+            assertThat(recurring.required("totalMicros").asLong()).isEqualTo(120_000_000L);
+            var portions = recurring.required("portions");
+            assertThat(portions.size()).isEqualTo(2);
+            assertThat(portions.required(0).required("startAt").asString()).isEqualTo("2010-11-07T03:30:00Z");
+            assertThat(portions.required(0).required("durationMicros").asLong()).isEqualTo(60_000_000L);
+            assertThat(portions.required(1).required("endAt").asString()).isEqualTo("2010-11-07T02:31:00Z");
+            assertThat(portions.required(1).required("durationMicros").asLong()).isEqualTo(60_000_000L);
+            for (var portion : portions) {
+                assertThat(portion.required("timeEntry").required("entryId").asString()).isEqualTo(repeated.toString());
+            }
+            var older = timerResponse(trackingAccess(client, account, "/api/history?through=2010-11-06"));
+            assertThat(older.required("next").isNull()).isTrue();
+            assertThat(older.required("days").required(0).required("totalMicros").asLong()).isEqualTo(3_600_000_000L);
+            assertThat(older.required("days").required(0).required("portions").size()).isEqualTo(2);
+
+            assertThat(setTimeZone(client, account, "Pacific/Apia").statusCode()).isEqualTo(200);
+            seedEntry(database, accountId, "2011-12-30T09:59:00Z", "2011-12-30T10:01:00Z", "Skipped date");
+            var skipped = timerResponse(trackingAccess(client, account, "/api/history?through=2011-12-31")).required("days");
+            assertThat(skipped.required(0).required("totalMicros").asLong()).isEqualTo(60_000_000L);
+            assertThat(skipped.required(1).required("date").asString()).isEqualTo("2011-12-30");
+            assertThat(skipped.required(1).required("totalMicros").asLong()).isZero();
+            assertThat(skipped.required(1).required("portions").isEmpty()).isTrue();
+            assertThat(skipped.required(2).required("totalMicros").asLong()).isEqualTo(60_000_000L);
+
+            assertThat(setTimeZone(client, account, "America/New_York").statusCode()).isEqualTo(200);
+            seedEntry(database, accountId, "2025-03-09T06:30:00Z", "2025-03-09T07:30:00Z", "Continuous date");
+            var daylight = timerResponse(trackingAccess(client, account, "/api/history?through=2025-03-09"))
+                .required("days").required(0);
+            assertThat(daylight.required("totalMicros").asLong()).isEqualTo(3_600_000_000L);
+            assertThat(daylight.required("portions").size()).isEqualTo(1);
+        }
+    }
+
+    private static UUID seedEntry(Connection database, UUID accountId, String start, String end, String description)
+        throws SQLException {
+        UUID entryId = UUID.randomUUID();
+        updateTracking(database, "INSERT INTO tracking.account_lock (account_id) VALUES (?) ON CONFLICT DO NOTHING",
+            accountId);
+        updateTracking(database, """
+            INSERT INTO tracking.time_entry (account_id, entry_id, start_at, end_at, description)
+            VALUES (?, ?, ?, ?, ?)
+            """, accountId, entryId, OffsetDateTime.parse(start), OffsetDateTime.parse(end), description);
+        return entryId;
+    }
+
     private static void updateTracking(Connection connection, String sql, Object... parameters) throws SQLException {
         try (var statement = connection.prepareStatement(sql)) {
             for (int index = 0; index < parameters.length; index++) {

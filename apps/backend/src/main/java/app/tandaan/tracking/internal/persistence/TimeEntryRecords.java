@@ -4,6 +4,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -29,6 +32,40 @@ public class TimeEntryRecords {
             .optional();
     }
 
+    public HistorySnapshot history(UUID accountId, Instant startAt, Instant endAt) {
+        // A single statement keeps the continuation check and candidate rows on the same snapshot.
+        return jdbc.sql("""
+            SELECT candidates.*, earlier.present AS has_earlier
+            FROM (
+                SELECT EXISTS (
+                    SELECT 1 FROM tracking.time_entry
+                    WHERE account_id = :accountId
+                        AND tstzrange(start_at, end_at, '[)') && tstzrange(NULL, :startAt, '[)')
+                ) AS present
+            ) AS earlier
+            LEFT JOIN LATERAL (
+                SELECT entry_id, start_at, end_at, description, version
+                FROM tracking.time_entry
+                WHERE account_id = :accountId
+                    AND tstzrange(start_at, end_at, '[)') && tstzrange(:startAt, :endAt, '[)')
+            ) AS candidates ON TRUE
+            """)
+            .param("accountId", accountId)
+            .param("startAt", startAt.atOffset(ZoneOffset.UTC))
+            .param("endAt", endAt.atOffset(ZoneOffset.UTC))
+            .query(rows -> {
+                var candidates = new ArrayList<StoredEntry>();
+                rows.next();
+                boolean hasEarlier = rows.getBoolean("has_earlier");
+                do {
+                    if (rows.getObject("entry_id") != null) {
+                        candidates.add(entry(rows));
+                    }
+                } while (rows.next());
+                return new HistorySnapshot(List.copyOf(candidates), hasEarlier);
+            });
+    }
+
     private static StoredEntry entry(ResultSet row) throws SQLException {
         return new StoredEntry(
             row.getObject("entry_id", UUID.class),
@@ -37,6 +74,8 @@ public class TimeEntryRecords {
             row.getString("description"),
             row.getLong("version"));
     }
+
+    public record HistorySnapshot(List<StoredEntry> entries, boolean hasEarlier) {}
 
     public record StoredEntry(UUID entryId, Instant startAt, Instant endAt, String description, long version) {}
 }
