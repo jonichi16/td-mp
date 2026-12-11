@@ -873,6 +873,39 @@ class SessionIT {
         }
     }
 
+    @Test
+    void readsAWholeTimeEntryWithAStrongTagOnlyForItsAccount() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var owner = readyAccount(client, "entry-owner@example.com");
+            var other = readyAccount(client, "entry-other@example.com");
+            var started = timerResponse(client.send(startTimer(owner, UUID.randomUUID()), HttpResponse.BodyHandlers.ofString()));
+            var stopped = timerResponse(client.send(stopTimer(owner, started.required("timerId").asString()),
+                HttpResponse.BodyHandlers.ofString()));
+            String path = "/api/time-entries/" + stopped.required("timeEntryId").asString();
+
+            var response = trackingAccess(client, owner, path);
+            var entry = timerResponse(response);
+            assertThat(entry.required("entryId")).isEqualTo(stopped.required("timeEntryId"));
+            assertThat(entry.required("startAt")).isEqualTo(stopped.required("startedAt"));
+            assertThat(entry.required("endAt")).isEqualTo(stopped.required("stoppedAt"));
+            assertThat(entry.required("description").isNull()).isTrue();
+            String tag = response.headers().firstValue("ETag").orElseThrow();
+            assertThat(tag).startsWith("\"").endsWith("\"").hasSizeGreaterThan(2);
+            assertThat(entry.required("etag").asString()).isEqualTo(tag);
+
+            var forbidden = trackingAccess(client, other, path);
+            var missing = trackingAccess(client, owner, "/api/time-entries/" + UUID.randomUUID());
+            assertProblem(forbidden, 404, "not-found");
+            assertProblem(missing, 404, "not-found");
+            var forbiddenProblem = JSON.readTree(forbidden.body());
+            var missingProblem = JSON.readTree(missing.body());
+            for (String field : List.of("title", "status", "detail")) {
+                assertThat(forbiddenProblem.required(field)).isEqualTo(missingProblem.required(field));
+            }
+            assertProblem(trackingAccess(client, owner, "/api/time-entries/1-1-1-1-1"), 400, "malformed-request");
+        }
+    }
+
     private static void updateTracking(Connection connection, String sql, Object... parameters) throws SQLException {
         try (var statement = connection.prepareStatement(sql)) {
             for (int index = 0; index < parameters.length; index++) {
