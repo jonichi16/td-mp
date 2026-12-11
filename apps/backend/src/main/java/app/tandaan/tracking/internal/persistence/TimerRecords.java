@@ -30,23 +30,6 @@ public class TimerRecords {
             .single();
     }
 
-    public void lockAccount(UUID accountId) {
-        jdbc.sql("""
-            INSERT INTO tracking.account_lock (account_id) VALUES (:accountId)
-            ON CONFLICT DO NOTHING
-            """)
-            .param("accountId", accountId)
-            .update();
-        jdbc.sql("SELECT account_id FROM tracking.account_lock WHERE account_id = :accountId FOR UPDATE")
-            .param("accountId", accountId)
-            .query(UUID.class)
-            .single();
-    }
-
-    public Instant acceptanceTime() {
-        return jdbc.sql("SELECT clock_timestamp()").query(OffsetDateTime.class).single().toInstant();
-    }
-
     public Optional<TimerStart> findStartReceipt(UUID accountId, UUID actionId) {
         return jdbc.sql("""
             SELECT run.timer_id, run.started_at
@@ -68,16 +51,6 @@ public class TimerRecords {
             .param("accountId", accountId)
             .query((result, row) -> started(result))
             .optional();
-    }
-
-    public boolean hasEntryEndingAfter(UUID accountId, Instant time) {
-        return jdbc.sql("""
-            SELECT EXISTS (SELECT 1 FROM tracking.time_entry WHERE account_id = :accountId AND end_at > :time)
-            """)
-            .param("accountId", accountId)
-            .param("time", time.atOffset(ZoneOffset.UTC))
-            .query(Boolean.class)
-            .single();
     }
 
     public void insertTimer(UUID accountId, TimerStart timer) {
@@ -114,7 +87,7 @@ public class TimerRecords {
             .optional();
     }
 
-    public void complete(UUID accountId, StoppedTimer stopped) {
+    public void completeRun(UUID accountId, StoppedTimer stopped) {
         var end = stopped.stoppedAt().atOffset(ZoneOffset.UTC);
         jdbc.sql("""
             UPDATE tracking.timer_run SET stopped_at = :end, time_entry_id = :entryId
@@ -124,15 +97,6 @@ public class TimerRecords {
             .param("entryId", stopped.timeEntryId())
             .param("accountId", accountId)
             .param("timerId", stopped.timerId())
-            .update();
-        jdbc.sql("""
-            INSERT INTO tracking.time_entry (account_id, entry_id, start_at, end_at)
-            VALUES (:accountId, :entryId, :start, :end)
-            """)
-            .param("accountId", accountId)
-            .param("entryId", stopped.timeEntryId())
-            .param("start", stopped.startedAt().atOffset(ZoneOffset.UTC))
-            .param("end", end)
             .update();
     }
 

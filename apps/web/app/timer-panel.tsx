@@ -116,7 +116,7 @@ export function TimerPanel({
             timerSubmission: undefined,
             historyDate: undefined,
             historyRevision: historyRevision + 1,
-            historyResetAt: Date.now(),
+            historyReset: { at: Date.now() },
           }));
         } else {
           store.setState({ timerSubmission: undefined });

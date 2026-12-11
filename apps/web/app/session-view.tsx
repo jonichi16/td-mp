@@ -115,12 +115,7 @@ function TrackingScreen({
         data-layout="tracking"
       >
         <TimerPanel signal={signal} store={store} />
-        <HistoryPanel
-          key={timeZone}
-          signal={signal}
-          store={store}
-          timeZone={timeZone}
-        />
+        <HistoryPanel signal={signal} store={store} timeZone={timeZone} />
       </div>
     </>
   );

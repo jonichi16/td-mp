@@ -32,6 +32,67 @@ public class TimeEntryRecords {
             .optional();
     }
 
+    public boolean hasEntryEndingAfter(UUID accountId, Instant time) {
+        return jdbc.sql("""
+            SELECT EXISTS (SELECT 1 FROM tracking.time_entry WHERE account_id = :accountId AND end_at > :time)
+            """)
+            .param("accountId", accountId)
+            .param("time", time.atOffset(ZoneOffset.UTC))
+            .query(Boolean.class)
+            .single();
+    }
+
+    public Optional<StoredEntry> findOverlap(UUID accountId, Instant startAt, Instant endAt) {
+        return jdbc.sql("""
+            SELECT entry_id, start_at, end_at, description, version
+            FROM tracking.time_entry
+            WHERE account_id = :accountId
+                AND tstzrange(start_at, end_at, '[)') && tstzrange(:startAt, :endAt, '[)')
+            ORDER BY start_at
+            LIMIT 1
+            """)
+            .param("accountId", accountId)
+            .param("startAt", startAt.atOffset(ZoneOffset.UTC))
+            .param("endAt", endAt.atOffset(ZoneOffset.UTC))
+            .query((row, index) -> entry(row))
+            .optional();
+    }
+
+    public void insert(UUID accountId, UUID entryId, Instant startAt, Instant endAt, String description) {
+        jdbc.sql("""
+            INSERT INTO tracking.time_entry (account_id, entry_id, start_at, end_at, description)
+            VALUES (:accountId, :entryId, :startAt, :endAt, :description)
+            """)
+            .param("accountId", accountId)
+            .param("entryId", entryId)
+            .param("startAt", startAt.atOffset(ZoneOffset.UTC))
+            .param("endAt", endAt.atOffset(ZoneOffset.UTC))
+            .param("description", description)
+            .update();
+    }
+
+    public Optional<UUID> findAddReceipt(UUID accountId, UUID actionId) {
+        return jdbc.sql("""
+            SELECT time_entry_id FROM tracking.time_entry_add_receipt
+            WHERE account_id = :accountId AND action_id = :actionId
+            """)
+            .param("accountId", accountId)
+            .param("actionId", actionId)
+            .query(UUID.class)
+            .optional();
+    }
+
+    public void saveAddReceipt(UUID accountId, UUID actionId, UUID entryId) {
+        jdbc.sql("""
+            INSERT INTO tracking.time_entry_add_receipt (account_id, action_id, time_entry_id)
+            VALUES (:accountId, :actionId, :entryId)
+            """)
+            .param("accountId", accountId)
+            .param("actionId", actionId)
+            .param("entryId", entryId)
+            .update();
+    }
+
     public HistorySnapshot history(UUID accountId, Instant startAt, Instant endAt) {
         // A single statement keeps the continuation check and candidate rows on the same snapshot.
         return jdbc.sql("""

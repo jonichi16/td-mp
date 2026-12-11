@@ -979,3 +979,153 @@ test("browses History beside the Timer and retries a failed refresh after Stop",
   await expect(history.getByRole("listitem")).toHaveCount(1);
   await expect(confirmation).toBeVisible();
 });
+
+test("adds missed time with the keyboard and retries the same submission after a lost response", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await createAccount(
+    page,
+    request,
+    "missed-time-browser@example.com",
+    "Gather the ripe pears by the porch",
+  );
+  await page.getByLabel("Time zone", { exact: true }).fill("Asia/Manila");
+  await page.getByRole("button", { name: "Save time zone" }).click();
+
+  const history = page.getByRole("region", { name: "History" });
+  const date = history.getByLabel("History date");
+  await expect(date).not.toBeEmpty();
+  await date.fill("2020-04-09");
+  await expect(
+    history.getByText("No Time Entries for this day."),
+  ).toBeVisible();
+
+  const open = history.getByRole("button", { name: "Add missed time" });
+  await open.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Add missed time" });
+  const start = dialog.getByLabel("Start", { exact: true });
+  const end = dialog.getByLabel("End", { exact: true });
+  await expect(start).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(open).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  await start.fill("2020-04-08T23:30:01");
+  await end.fill("2020-04-09T00:10:02");
+  await dialog.getByLabel("Description (optional)").fill("Overnight work");
+
+  const addPath = "**/api/time-entries";
+  await page.route(
+    addPath,
+    async (route) => {
+      const result = await route.fetch();
+      expect(result.status()).toBe(200);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+
+  const first = page.waitForRequest(addPath);
+  await dialog.getByRole("button", { name: "Save Time Entry" }).click();
+  const original = (await first).postDataJSON();
+  await expect(dialog.getByRole("alert")).toContainText("Couldn’t confirm");
+  await expect(start).toHaveValue("2020-04-08T23:30:01");
+  const historyPath = (url: URL) => url.pathname === "/api/history";
+  await page.route(historyPath, (route) => route.abort(), { times: 1 });
+
+  const replay = page.waitForRequest(addPath);
+  await dialog.getByRole("button", { name: "Retry Add" }).click();
+  expect((await replay).postDataJSON()).toEqual(original);
+  await expect(open).toBeFocused();
+  await expect(history.getByText("Time Entry saved.")).toBeVisible();
+  await expect(history.getByRole("alert")).toHaveText("Couldn’t load history.");
+  await expect(date).toHaveValue("2020-04-09");
+  await history.getByRole("button", { name: "Retry refresh" }).click();
+  await expect(history.getByRole("heading", { name: "History" })).toBeFocused();
+  await expect(history.getByText("Overnight work")).toBeVisible();
+  await expect(history.getByText("00:10:02", { exact: true })).toHaveCount(2);
+  await history.getByRole("button", { name: "Previous day" }).click();
+  await expect(history.getByText("00:29:59", { exact: true })).toHaveCount(2);
+  await expect(history.getByRole("listitem")).toHaveCount(1);
+});
+
+test("keeps missed-time inputs through local-time validation and a saved-zone change", async ({
+  page,
+  request,
+}) => {
+  await createAccount(
+    page,
+    request,
+    "missed-time-zone-browser@example.com",
+    "Count the lanterns along the river",
+  );
+  await page.getByLabel("Time zone", { exact: true }).fill("America/New_York");
+  await page.getByRole("button", { name: "Save time zone" }).click();
+
+  await page.getByRole("button", { name: "Add missed time" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add missed time" });
+  const start = dialog.getByLabel("Start", { exact: true });
+  const end = dialog.getByLabel("End", { exact: true });
+  const description = dialog.getByLabel("Description (optional)");
+  const save = dialog.getByRole("button", { name: "Save Time Entry" });
+  await start.fill("2021-03-14T02:30:01");
+  await end.fill("2021-11-07T01:20:07");
+  await description.fill("Clock changes");
+  await save.click();
+
+  await expect(start).toBeFocused();
+  await expect(start).toHaveAccessibleDescription(
+    "This time was skipped in the saved time zone.",
+  );
+  await expect(start).toHaveValue("2021-03-14T02:30:01");
+  const endOccurrence = dialog.getByLabel("End occurrence");
+  await expect(endOccurrence.getByRole("option")).toHaveText([
+    "Choose an occurrence",
+    "First occurrence (UTC-04:00)",
+    "Second occurrence (UTC-05:00)",
+  ]);
+  await start.fill("2021-11-07T01:10:03");
+  await endOccurrence.selectOption("-05:00");
+  await save.click();
+  const startOccurrence = dialog.getByLabel("Start occurrence");
+  await expect(startOccurrence).toBeFocused();
+  await startOccurrence.selectOption("-05:00");
+
+  const changed = await page.evaluate(async () => {
+    const { token } = await (await fetch("/api/csrf")).json();
+    const response = await fetch("/api/account/time-zone", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-CSRF-TOKEN": token },
+      body: JSON.stringify({ timeZone: "Asia/Manila" }),
+    });
+    return response.status;
+  });
+  expect(changed).toBe(200);
+
+  await save.click();
+  await expect(
+    dialog.getByText("Review your draft in the saved time zone, Asia/Manila."),
+  ).toBeVisible();
+  await expect(start).toHaveValue("2021-11-07T01:10:03");
+  await expect(end).toHaveValue("2021-11-07T01:20:07");
+  await expect(description).toHaveValue("Clock changes");
+  await expect(startOccurrence).toHaveCount(0);
+  await expect(endOccurrence).toHaveCount(0);
+
+  const submitted = page.waitForRequest("**/api/time-entries");
+  await save.click();
+  expect((await submitted).postDataJSON()).toMatchObject({
+    timeZone: "Asia/Manila",
+    start: { localDateTime: "2021-11-07T01:10:03" },
+    end: { localDateTime: "2021-11-07T01:20:07" },
+  });
+  const history = page.getByRole("region", { name: "History" });
+  await expect(history.getByText("Time Entry saved.")).toBeVisible();
+  await history.getByLabel("History date").fill("2021-11-07");
+  await expect(history.getByText("Clock changes")).toBeVisible();
+  await expect(history.getByText("00:10:04", { exact: true })).toHaveCount(2);
+});

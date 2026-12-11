@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { ApiProblemError } from "../lib/api";
 import { formatDuration } from "../lib/duration";
 import { type HistoryDay, type HistoryPage, readHistory } from "../lib/history";
+import { AddMissedTime } from "./add-missed-time";
 import { useBrowserSession } from "./session-boundary";
 import type { TrackingStore } from "./tracking-store";
 
@@ -19,11 +20,6 @@ export function HistoryPanel({
   store: TrackingStore;
   timeZone: string;
 }) {
-  const { day, date, today, failed, select, retry } = useHistory(
-    signal,
-    store,
-    timeZone,
-  );
   const heading = useRef<HTMLHeadingElement>(null);
 
   return (
@@ -31,14 +27,49 @@ export function HistoryPanel({
       aria-labelledby="history-heading"
       className="min-w-0 space-y-3 rounded-lg border border-input p-4"
     >
-      <h3
-        className="font-semibold"
-        id="history-heading"
-        ref={heading}
-        tabIndex={-1}
-      >
-        History
-      </h3>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <h3
+          className="font-semibold"
+          id="history-heading"
+          ref={heading}
+          tabIndex={-1}
+        >
+          History
+        </h3>
+        <div className="space-y-1">
+          <AddMissedTime signal={signal} store={store} timeZone={timeZone} />
+        </div>
+      </div>
+      <HistoryContents
+        heading={heading}
+        key={timeZone}
+        signal={signal}
+        store={store}
+        timeZone={timeZone}
+      />
+    </section>
+  );
+}
+
+function HistoryContents({
+  heading,
+  signal,
+  store,
+  timeZone,
+}: {
+  heading: RefObject<HTMLHeadingElement | null>;
+  signal: AbortSignal;
+  store: TrackingStore;
+  timeZone: string;
+}) {
+  const { day, date, today, failed, select, retry } = useHistory(
+    signal,
+    store,
+    timeZone,
+  );
+
+  return (
+    <>
       <div className="flex flex-wrap items-center gap-2">
         <Button
           aria-label="Previous day"
@@ -83,7 +114,7 @@ export function HistoryPanel({
       ) : (
         <p role="status">Loading history…</p>
       )}
-    </section>
+    </>
   );
 }
 
@@ -100,26 +131,28 @@ function useHistory(
   const { status, refreshSession } = useBrowserSession();
   const selection = useStore(store, (state) => state.historyDate);
   const revision = useStore(store, (state) => state.historyRevision);
-  const resetAt = useStore(store, (state) => state.historyResetAt);
+  const reset = useStore(store, (state) => state.historyReset);
   const selectedDate =
     selection?.timeZone === timeZone ? selection.date : undefined;
   const [confirmedToday, setConfirmedToday] = useState<{
     date: string;
-    revision: number;
+    reset: typeof reset;
   }>();
+  const confirmedDate =
+    confirmedToday && confirmedToday.reset === reset
+      ? confirmedToday.date
+      : undefined;
   // A Stop receipt can predate this reset. The default History read confirms today.
   const today =
-    confirmedToday?.revision === revision
-      ? confirmedToday.date
-      : resetAt === undefined
-        ? undefined
-        : calendarDateFormatter(timeZone)(resetAt);
+    confirmedDate ??
+    (reset ? calendarDateFormatter(timeZone)(reset.at) : undefined);
   const [loaded, setLoaded] = useState<{
     page: HistoryPage;
     revision: number;
   }>();
   const [failedRequest, setFailedRequest] = useState<HistoryRead>();
   const page = loaded?.revision === revision ? loaded.page : undefined;
+  const through = selectedDate ?? confirmedDate;
   const date = selectedDate ?? today ?? "";
   const day = page?.days.find((value) => value.date === date);
   const failed =
@@ -154,13 +187,12 @@ function useHistory(
     async function load() {
       try {
         const result = await readHistory(
-          continuation ?? { through: selectedDate, timeZone },
+          continuation ?? { through, timeZone },
           readSignal,
         );
         if (!isCurrent()) return;
         setLoaded({ page: result, revision });
-        if (!selectedDate)
-          setConfirmedToday({ date: result.through, revision });
+        if (!through) setConfirmedToday({ date: result.through, reset });
       } catch (error) {
         if (!isCurrent()) return;
         setFailedRequest({ date: selectedDate, revision });
@@ -183,11 +215,13 @@ function useHistory(
     day,
     failed,
     refreshSession,
+    reset,
     revision,
     selectedDate,
     signal,
     status,
     store,
+    through,
     timeZone,
   ]);
 

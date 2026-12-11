@@ -1019,6 +1019,182 @@ class SessionIT {
         }
     }
 
+    @Test
+    void addsAnOvernightEntryAndReplaysTheOriginalReceiptOnlyForItsAccount() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var account = readyAccount(client, "missed@example.com");
+            var other = readyAccount(client, "missed-other@example.com");
+            var actionId = UUID.randomUUID();
+            var body = Map.of(
+                "actionId", actionId,
+                "timeZone", "Asia/Manila",
+                "start", Map.of("localDateTime", "2020-04-08T23:30:01"),
+                "end", Map.of("localDateTime", "2020-04-09T00:10:02"),
+                "description", "Overnight work");
+
+            var added = trackingJsonResponse(client.send(addEntry(account, body), HttpResponse.BodyHandlers.ofString()));
+            var entryId = added.required("timeEntryId").asString();
+            var replay = addEntry(account, Map.of("actionId", actionId, "timeZone", "America/New_York"));
+            assertThat(trackingJsonResponse(client.send(replay, HttpResponse.BodyHandlers.ofString()))).isEqualTo(added);
+
+            var foreign = trackingJsonResponse(client.send(addEntry(other, body), HttpResponse.BodyHandlers.ofString()));
+            assertThat(foreign.required("timeEntryId").asString()).isNotEqualTo(entryId);
+            assertProblem(trackingAccess(client, other, "/api/time-entries/" + entryId), 404, "not-found");
+
+            var whole = trackingJsonResponse(trackingAccess(client, account, "/api/time-entries/" + entryId));
+            assertThat(whole.required("startAt").asString()).isEqualTo("2020-04-08T15:30:01Z");
+            assertThat(whole.required("endAt").asString()).isEqualTo("2020-04-08T16:10:02Z");
+            assertThat(whole.required("description").asString()).isEqualTo("Overnight work");
+            var days = trackingJsonResponse(trackingAccess(client, account, "/api/history?through=2020-04-09")).required("days");
+            assertThat(days.get(0).required("totalMicros").asLong()).isEqualTo(602_000_000L);
+            assertThat(days.get(1).required("totalMicros").asLong()).isEqualTo(1_799_000_000L);
+        }
+    }
+
+    @Test
+    void reportsSkippedAndRepeatedLocalTimesAndUsesTheSelectedOffset() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var account = readyAccount(client, "missed-daylight@example.com");
+            assertThat(setTimeZone(client, account, "America/New_York").statusCode()).isEqualTo(200);
+            var wrongZone = client.send(addEntry(account, missedEntry(UUID.randomUUID(), "Asia/Manila",
+                "2021-11-07T01:10:00", "2021-11-07T01:20:00")), HttpResponse.BodyHandlers.ofString());
+            assertProblem(wrongZone, 409, "time-zone-changed");
+            assertThat(JSON.readTree(wrongZone.body()).required("currentTimeZone").asString()).isEqualTo("America/New_York");
+
+            var invalid = client.send(addEntry(account, missedEntry(UUID.randomUUID(), "America/New_York",
+                "2021-03-14T02:30:00", "2021-11-07T01:20:00")), HttpResponse.BodyHandlers.ofString());
+            assertProblem(invalid, 422, "validation-failed");
+            var errors = JSON.readTree(invalid.body()).required("errors");
+            assertThat(errors.get(0).required("pointer").asString()).isEqualTo("/start");
+            assertThat(errors.get(0).required("code").asString()).isEqualTo("skipped-local-time");
+            assertThat(errors.get(1).required("pointer").asString()).isEqualTo("/end");
+            assertThat(errors.get(1).required("offsetChoices")).isEqualTo(JSON.readTree("[\"-04:00\",\"-05:00\"]"));
+
+            var chosen = addEntry(account, Map.of(
+                "actionId", UUID.randomUUID(),
+                "timeZone", "America/New_York",
+                "start", Map.of("localDateTime", "2021-11-07T01:10:00", "offset", "-05:00"),
+                "end", Map.of("localDateTime", "2021-11-07T01:20:00", "offset", "-05:00")));
+            var added = trackingJsonResponse(client.send(chosen, HttpResponse.BodyHandlers.ofString()));
+            var entry = trackingJsonResponse(trackingAccess(client, account,
+                "/api/time-entries/" + added.required("timeEntryId").asString()));
+            assertThat(entry.required("startAt").asString()).isEqualTo("2021-11-07T06:10:00Z");
+            assertThat(entry.required("endAt").asString()).isEqualTo("2021-11-07T06:20:00Z");
+            assertThat(entry.required("description").isNull()).isTrue();
+        }
+    }
+
+    @Test
+    void rejectsInvalidIntervalsWhileAllowingAdjacentEntries() throws Exception {
+        try (var client = HttpClient.newHttpClient(); var database = openDatabaseConnection()) {
+            var email = "missed-interval@example.com";
+            var account = readyAccount(client, email);
+            var actionId = UUID.randomUUID();
+            var reversed = client.send(addEntry(account, missedEntry(actionId, "Asia/Manila",
+                "2020-08-07T01:20:00", "2020-08-07T01:10:00")), HttpResponse.BodyHandlers.ofString());
+            assertProblem(reversed, 422, "validation-failed");
+            assertThat(JSON.readTree(reversed.body()).required("errors").get(0).required("code").asString())
+                .isEqualTo("end-not-after-start");
+            var future = client.send(addEntry(account, missedEntry(actionId, "Asia/Manila",
+                "2020-08-07T01:10:00", "2099-08-07T01:20:00")), HttpResponse.BodyHandlers.ofString());
+            assertProblem(future, 422, "validation-failed");
+            assertThat(JSON.readTree(future.body()).required("errors").get(0).required("code").asString())
+                .isEqualTo("future-end");
+
+            var accepted = trackingJsonResponse(client.send(addEntry(account, missedEntry(actionId, "Asia/Manila",
+                "2020-08-07T01:10:00", "2020-08-07T01:20:00")), HttpResponse.BodyHandlers.ofString()));
+            var overlap = client.send(addEntry(account, missedEntry(UUID.randomUUID(), "Asia/Manila",
+                "2020-08-07T01:15:00", "2020-08-07T01:25:00")), HttpResponse.BodyHandlers.ofString());
+            assertProblem(overlap, 409, "time-entry-overlap");
+            assertThat(JSON.readTree(overlap.body()).required("timeEntry").required("entryId"))
+                .isEqualTo(accepted.required("timeEntryId"));
+            trackingJsonResponse(client.send(addEntry(account, missedEntry(UUID.randomUUID(), "Asia/Manila",
+                "2020-08-07T01:20:00", "2020-08-07T01:30:00")), HttpResponse.BodyHandlers.ofString()));
+
+            var timer = trackingJsonResponse(client.send(startTimer(account, actionId), HttpResponse.BodyHandlers.ofString()));
+            // Backdate the Timer so a deterministic interval fits between its start and acceptance.
+            var timerId = UUID.fromString(timer.required("timerId").asString());
+            var timerStart = "2020-08-07T02:00:00Z";
+            updateTracking(database, "UPDATE tracking.timer_run SET started_at = ? WHERE timer_id = ? AND account_id = ?",
+                OffsetDateTime.parse(timerStart), timerId, accountId(database, email));
+            trackingJsonResponse(client.send(addEntry(account, missedEntry(UUID.randomUUID(), "Asia/Manila",
+                "2020-08-07T09:00:00", "2020-08-07T10:00:00")), HttpResponse.BodyHandlers.ofString()));
+            var runningConflict = client.send(addEntry(account, missedEntry(UUID.randomUUID(), "Asia/Manila",
+                "2020-08-07T10:00:00", "2020-08-07T10:00:01")), HttpResponse.BodyHandlers.ofString());
+            assertProblem(runningConflict, 409, "running-timer-conflict");
+            var running = JSON.readTree(runningConflict.body()).required("runningTimer");
+            assertThat(running.required("timerId").asString()).isEqualTo(timerId.toString());
+            assertThat(running.required("startedAt").asString()).isEqualTo(timerStart);
+        }
+    }
+
+    @Test
+    void serializesAddAgainstStopAndChecksTheIntervalAgainstTheCommittedEntry() throws Exception {
+        try (var client = HttpClient.newHttpClient();
+             var gate = openDatabaseConnection();
+             var observer = openDatabaseConnection()) {
+            var email = "missed-concurrent@example.com";
+            var account = readyAccount(client, email);
+            var timer = trackingJsonResponse(client.send(startTimer(account, UUID.randomUUID()), HttpResponse.BodyHandlers.ofString()));
+            String timerId = timer.required("timerId").asString();
+            var id = accountId(observer, email);
+            updateTracking(observer, "UPDATE tracking.timer_run SET started_at = ? WHERE timer_id = ? AND account_id = ?",
+                OffsetDateTime.parse("2020-01-01T00:00:00Z"), UUID.fromString(timerId), id);
+
+            int gatePid = lockTrackingWrite(gate, id,
+                "SELECT pg_backend_pid() FROM tracking.account_lock WHERE account_id = ? FOR UPDATE");
+            var stop = client.sendAsync(stopTimer(account, timerId), HttpResponse.BodyHandlers.ofString());
+            int stopPid = waitForBlockedQuery(observer, gatePid, "SELECT account_id FROM tracking.account_lock%");
+            var add = client.sendAsync(addEntry(account, missedEntry(UUID.randomUUID(), "Asia/Manila",
+                "2020-01-01T08:10:00", "2020-01-01T08:20:00")), HttpResponse.BodyHandlers.ofString());
+            waitForBlockedQuery(observer, stopPid, "SELECT account_id FROM tracking.account_lock%");
+            gate.commit();
+
+            var stopped = trackingJsonResponse(stop.get(10, TimeUnit.SECONDS));
+            var rejected = add.get(10, TimeUnit.SECONDS);
+            assertProblem(rejected, 409, "time-entry-overlap");
+            assertThat(JSON.readTree(rejected.body()).required("timeEntry").required("entryId"))
+                .isEqualTo(stopped.required("timeEntryId"));
+        }
+    }
+
+    @Test
+    void rollsBackTheTimeEntryWhenSavingItsAddReceiptFails() throws Exception {
+        try (var client = HttpClient.newHttpClient(); var database = openDatabaseConnection();
+             var statement = database.createStatement()) {
+            var account = readyAccount(client, "missed-rollback@example.com");
+            var actionId = UUID.randomUUID();
+            var submission = addEntry(account, missedEntry(actionId, "Asia/Manila",
+                "2020-09-01T00:00:00", "2020-09-01T01:00:00"));
+            statement.execute("""
+                ALTER TABLE tracking.time_entry_add_receipt ADD CONSTRAINT reject_test_add_receipt
+                CHECK (action_id <> '%s')
+                """.formatted(actionId));
+            try {
+                assertThat(client.send(submission, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(500);
+                var history = trackingJsonResponse(trackingAccess(client, account, "/api/history?through=2020-09-01"));
+                assertThat(history.required("days").get(0).required("totalMicros").asLong()).isZero();
+            } finally {
+                statement.execute("ALTER TABLE tracking.time_entry_add_receipt DROP CONSTRAINT reject_test_add_receipt");
+            }
+            var accepted = trackingJsonResponse(client.send(submission, HttpResponse.BodyHandlers.ofString()));
+            assertThat(trackingJsonResponse(client.send(submission, HttpResponse.BodyHandlers.ofString())))
+                .isEqualTo(accepted);
+        }
+    }
+
+    private static Map<String, ?> missedEntry(UUID actionId, String timeZone, String start, String end) {
+        return Map.of(
+            "actionId", actionId,
+            "timeZone", timeZone,
+            "start", Map.of("localDateTime", start),
+            "end", Map.of("localDateTime", end));
+    }
+
+    private HttpRequest addEntry(Browser browser, Map<String, ?> body) {
+        return post("/api/time-entries", browser, body);
+    }
+
     private static UUID seedEntry(Connection database, UUID accountId, String start, String end, String description)
         throws SQLException {
         UUID entryId = UUID.randomUUID();
@@ -1244,7 +1420,7 @@ class SessionIT {
         return URI.create(link).getFragment();
     }
 
-    private HttpRequest post(String path, Browser browser, Map<String, String> body) {
+    private HttpRequest post(String path, Browser browser, Map<String, ?> body) {
         return request(path)
             .header("Cookie", browser.cookie())
             .header("X-CSRF-TOKEN", browser.csrf())
