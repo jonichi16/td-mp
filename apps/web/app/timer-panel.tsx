@@ -17,7 +17,6 @@ import {
   stopTimer,
 } from "../lib/timer";
 import { useBrowserSession } from "./session-boundary";
-
 import type { TrackingStore } from "./tracking-store";
 
 type TimerSnapshot = CurrentTimer & { observedAt: number };

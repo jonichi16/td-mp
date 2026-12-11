@@ -59,7 +59,7 @@ function response(config: InternalAxiosRequestConfig, data: unknown) {
 }
 
 async function clickTimerAction(name: string) {
-  const button = await screen.findByRole("button", { name, exact: true });
+  const button = await screen.findByRole("button", { name });
   await waitFor(() => expect(button).toHaveAttribute("aria-disabled", "false"));
   fireEvent.click(button);
 }
@@ -153,7 +153,7 @@ test("keeps an uncertain submission through a same-Account check and clears it o
   fireEvent.focus(window);
   expect(await screen.findByText(otherAccount.email)).toBeVisible();
   expect(
-    await screen.findByRole("button", { name: "Start", exact: true }),
+    await screen.findByRole("button", { name: "Start" }),
   ).toBeVisible();
   expect(screen.queryByRole("button", { name: "Retry Start" })).toBeNull();
 });
