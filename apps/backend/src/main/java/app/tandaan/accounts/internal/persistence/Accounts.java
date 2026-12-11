@@ -41,5 +41,12 @@ public class Accounts {
             .orElse(null);
     }
 
+    public void updateTimeZone(UUID accountId, String timeZone) {
+        jdbc.sql("UPDATE accounts.account SET time_zone = :timeZone WHERE id = :accountId")
+            .param("accountId", accountId)
+            .param("timeZone", timeZone)
+            .update();
+    }
+
     public record Credentials(UUID id, String email, String passwordHash, String timeZone) {}
 }

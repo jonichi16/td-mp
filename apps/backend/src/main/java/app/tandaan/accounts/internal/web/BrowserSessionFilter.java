@@ -9,6 +9,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.List;
+import java.util.UUID;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -35,7 +36,8 @@ final class BrowserSessionFilter extends OncePerRequestFilter {
             if (session != null) {
                 request.setAttribute(ACTIVE_SESSION, session);
                 if (session.accountId() != null) {
-                    var auth = UsernamePasswordAuthenticationToken.authenticated(session.accountId(), null, List.of());
+                    var account = new AuthenticatedAccount(session.accountId(), session.timeZone());
+                    var auth = UsernamePasswordAuthenticationToken.authenticated(account, null, List.of());
                     var context = SecurityContextHolder.createEmptyContext();
                     context.setAuthentication(auth);
                     SecurityContextHolder.setContext(context);
@@ -58,4 +60,6 @@ final class BrowserSessionFilter extends OncePerRequestFilter {
             .build()
             .toString());
     }
+
+    record AuthenticatedAccount(UUID id, String timeZone) {}
 }

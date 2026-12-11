@@ -70,6 +70,83 @@ async function createAccount(
   await expect(page.getByText(email, { exact: true })).toBeVisible();
 }
 
+test.describe("time-zone setup with a browser suggestion", () => {
+  test.use({ timezoneId: "Asia/Manila" });
+
+  test("confirms the suggested zone and reopens time tracking after refresh", async ({
+    page,
+    request,
+  }) => {
+    await createAccount(
+      page,
+      request,
+      "suggested-zone@example.com",
+      "Follow the river past the hillside",
+    );
+
+    await expect(page.getByLabel("Time zone", { exact: true })).toHaveValue(
+      "Asia/Manila",
+    );
+    await page.getByRole("button", { name: "Save time zone" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Time tracking" }),
+    ).toBeVisible();
+    await expect(page.getByText("Asia/Manila", { exact: true })).toBeVisible();
+
+    await page.reload();
+    await expect(
+      page.getByRole("heading", { name: "Time tracking" }),
+    ).toBeVisible();
+    await expect(page.getByText("Asia/Manila", { exact: true })).toBeVisible();
+  });
+});
+
+test("checks the session after an explicit zone choice loses its save response", async ({
+  page,
+  request,
+}) => {
+  await page.addInitScript(() => {
+    const resolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+    Intl.DateTimeFormat.prototype.resolvedOptions = function () {
+      return Object.defineProperty(resolvedOptions.call(this), "timeZone", {
+        value: undefined,
+      });
+    };
+  });
+  await createAccount(
+    page,
+    request,
+    "explicit-zone@example.com",
+    "A silver bus stops by the river",
+  );
+  const zone = page.getByLabel("Time zone", { exact: true });
+  const save = page.getByRole("button", { name: "Save time zone" });
+  await expect(zone).toBeEmpty();
+
+  await zone.fill("Mars/Olympus");
+  await save.click();
+  await expect(page.getByRole("main").getByRole("alert")).toHaveText(
+    "Choose a named IANA time zone.",
+  );
+  await expect(zone).toHaveValue("Mars/Olympus");
+
+  await page.route("**/api/account/time-zone", async (route) => {
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    await route.abort();
+  });
+  await zone.fill("Pacific/Auckland");
+  const reconciliation = page.waitForResponse("**/api/session");
+  await save.click();
+  expect((await reconciliation).status()).toBe(200);
+  await expect(
+    page.getByRole("heading", { name: "Time tracking" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Pacific/Auckland", { exact: true }),
+  ).toBeVisible();
+});
+
 test("reconciles a lost sign-out response across tabs and keeps another device signed in", async ({
   page,
   request,

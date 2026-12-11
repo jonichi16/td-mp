@@ -7,6 +7,7 @@ import { readProblem, type Session, signOut } from "../lib/session";
 import { useBrowserSession } from "./session-boundary";
 import { SessionCheck } from "./session-check";
 import { SignupForm } from "./signup-form";
+import { TimeZoneForm } from "./time-zone-form";
 
 export function SessionView() {
   const { session, account, status } = useBrowserSession();
@@ -76,10 +77,17 @@ function PrivateAccount({
 
   return (
     <section className="space-y-2">
-      {session.state === "setupRequired" && (
-        <h2 className="font-semibold text-xl">Set up your time zone</h2>
-      )}
+      <h2 className="font-semibold text-xl">
+        {session.state === "setupRequired"
+          ? "Set up your time zone"
+          : "Time tracking"}
+      </h2>
       <p>{session.email}</p>
+      {session.state === "setupRequired" ? (
+        <TimeZoneForm signal={signal} />
+      ) : (
+        <p>{session.timeZone}</p>
+      )}
       {error && <p role="alert">{error}</p>}
       <Button disabled={pending} onClick={leaveAccount}>
         {pending ? "Signing out…" : "Sign out"}

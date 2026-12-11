@@ -38,6 +38,7 @@ const problemSchema = z.object({
 });
 
 export type Session = z.infer<typeof sessionSchema>;
+export type ReadySession = z.infer<typeof readySchema>;
 
 export async function getSession(signal?: AbortSignal) {
   const response = await api.get<unknown>("/session", {
@@ -97,6 +98,19 @@ export async function signOut(csrf: string, signal: AbortSignal) {
   });
   if (response.status !== 204)
     throw new Error("The sign-out request was not acknowledged.");
+}
+
+export async function updateTimeZone(
+  timeZone: string,
+  csrf: string,
+  signal: AbortSignal,
+) {
+  const response = await api.put<unknown>(
+    "/account/time-zone",
+    { timeZone },
+    { headers: { "X-CSRF-TOKEN": csrf }, signal, timeout: sessionTimeout },
+  );
+  return readySchema.parse(response.data);
 }
 
 export function readProblem(error: unknown) {

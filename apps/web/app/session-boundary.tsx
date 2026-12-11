@@ -10,7 +10,12 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { getCsrf, getSession, type Session } from "../lib/session";
+import {
+  getCsrf,
+  getSession,
+  type ReadySession,
+  type Session,
+} from "../lib/session";
 
 const channelName = "tandaan-session";
 const authChanged = "session-changed";
@@ -33,10 +38,11 @@ type BrowserSession = {
   session: Session | undefined;
   account: AccountScope | undefined;
   status: "checking" | "available" | "unavailable";
-  refreshSession: () => Promise<void>;
+  refreshSession: () => Promise<Session | undefined>;
   refreshCsrf: () => Promise<string | undefined>;
   getCsrfToken: (expectedSession?: WriteSession) => Promise<string>;
   authenticationChanged: (result?: typeof signOutConfirmed) => void;
+  applyTimeZoneUpdate: (session: ReadySession, signal: AbortSignal) => void;
   recoverAuthentication: (
     expectedSession: WriteSession,
     problemType: string | undefined,
@@ -109,7 +115,8 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
   );
 
   const refreshSession = useCallback(async () => {
-    await checkSession().catch(() => {});
+    const result = await checkSession().catch(() => undefined);
+    return result?.session;
   }, [checkSession]);
 
   const refreshCsrf = useCallback(async () => {
@@ -139,6 +146,21 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
     if (result === signOutConfirmed) applySession({ state: "signedOut" });
     channel.current?.postMessage(result ?? authChanged);
     void refreshSession();
+  }
+
+  function applyTimeZoneUpdate(session: ReadySession, signal: AbortSignal) {
+    if (
+      activeAccount.current?.scope.signal !== signal ||
+      activeAccount.current.email !== session.email
+    ) {
+      return;
+    }
+    if (pending.current) {
+      void refreshSession();
+    } else {
+      applySession(session);
+    }
+    channel.current?.postMessage(authChanged);
   }
 
   async function recoverAuthentication(
@@ -235,6 +257,7 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
         refreshCsrf,
         getCsrfToken,
         authenticationChanged,
+        applyTimeZoneUpdate,
         recoverAuthentication,
       }}
     >

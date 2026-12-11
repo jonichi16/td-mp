@@ -3,6 +3,7 @@ package app.tandaan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import app.tandaan.tracking.internal.AccountAccessTestController;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -18,6 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +27,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -38,6 +41,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
+@Import(AccountAccessTestController.class)
 class SessionIT {
     @Container
     static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.6");
@@ -119,13 +123,12 @@ class SessionIT {
         try (var client = HttpClient.newHttpClient()) {
             String email = "Ready.Browser+Account@example.com";
             var device = signUp(client, email);
-            // Seed the saved zone for an Account that has already completed setup.
-            try (var connection = postgres.createConnection("");
-                 var account = connection.prepareStatement("UPDATE accounts.account SET time_zone = ? WHERE email = ?")) {
-                account.setString(1, "Asia/Manila");
-                account.setString(2, email);
-                account.executeUpdate();
-            }
+            var saved = setTimeZone(client, device, "Asia/Manila");
+            assertThat(saved.statusCode()).isEqualTo(200);
+            assertThat(saved.headers().firstValue("Cache-Control")).contains("no-store");
+            assertThat(JSON.readTree(saved.body())).isEqualTo(
+                JSON.createObjectNode().put("state", "ready").put("email", email).put("timeZone", "Asia/Manila"));
+            assertThat(readSession(client, device.cookie()).body()).isEqualTo(saved.body());
             var oldAccount = signUp(client, "before-switch@example.com");
 
             var switched = signIn(client, oldAccount, email, "This paper plane has a blue wing");
@@ -135,6 +138,55 @@ class SessionIT {
             assertSignedOut(client, oldAccount.cookie());
             assertThat(readSession(client, sessionCookie(switched)).body()).isEqualTo(switched.body());
             assertThat(readSession(client, device.cookie()).body()).isEqualTo(switched.body());
+        }
+    }
+
+    @Test
+    void keepsSetupIncompleteAfterAnInvalidZoneAndRequiresAnAuthenticatedSession() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var anonymous = csrf(client, null);
+            assertProblem(setTimeZone(client, anonymous, "Asia/Manila"), 401, "authentication-required");
+
+            String email = "invalid-zone@example.com";
+            var device = signUp(client, email);
+            assertProblem(setTimeZone(client, new Browser(device.cookie(), anonymous.csrf()), "Asia/Manila"),
+                403, "csrf-rejected");
+            for (String invalidZone : List.of("Mars/Olympus", "+08:00", "")) {
+                var invalid = setTimeZone(client, device, invalidZone);
+                assertProblem(invalid, 422, "validation-failed");
+                var fieldError = JSON.readTree(invalid.body()).path("errors").path(0);
+                assertThat(fieldError.path("pointer").asString()).isEqualTo("/timeZone");
+                assertThat(fieldError.path("code").asString()).isEqualTo("invalid-time-zone");
+            }
+            assertSetup(readSession(client, device.cookie()), email);
+        }
+    }
+
+    @Test
+    void trackingAccessRequiresSetupAndResolvesTheAccountFromTheSession() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var account = signUp(client, "tracking@example.com");
+            var other = signUp(client, "other-tracking@example.com");
+            var requestedAccountId = UUID.randomUUID().toString();
+            String path = "/api/test/tracking-account?accountId=" + requestedAccountId;
+            assertProblem(client.send(request(path).GET().build(), HttpResponse.BodyHandlers.ofString()),
+                401, "authentication-required");
+            assertProblem(trackingAccess(client, account, path), 403, "setup-required");
+
+            assertThat(setTimeZone(client, account, "Asia/Manila").statusCode()).isEqualTo(200);
+            var ready = trackingAccess(client, account, path);
+            assertThat(ready.statusCode()).isEqualTo(200);
+            var data = JSON.readTree(ready.body());
+            String accountId = data.path("accountId").asString();
+            assertThat(UUID.fromString(accountId)).isNotEqualTo(UUID.fromString(requestedAccountId));
+            assertThat(data.path("timeZone").asString()).isEqualTo("Asia/Manila");
+            assertProblem(trackingAccess(client, other, path), 403, "setup-required");
+
+            assertThat(setTimeZone(client, account, "America/New_York").statusCode()).isEqualTo(200);
+            var updated = trackingAccess(client, account, path);
+            assertThat(updated.statusCode()).isEqualTo(200);
+            assertThat(JSON.readTree(updated.body())).isEqualTo(
+                JSON.createObjectNode().put("accountId", accountId).put("timeZone", "America/New_York"));
         }
     }
 
@@ -423,6 +475,21 @@ class SessionIT {
 
     private HttpResponse<String> readSession(HttpClient client, String cookie) throws Exception {
         return client.send(request("/api/session").header("Cookie", cookie).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> setTimeZone(HttpClient client, Browser browser, String zone) throws Exception {
+        var update = request("/api/account/time-zone")
+            .header("Cookie", browser.cookie())
+            .header("X-CSRF-TOKEN", browser.csrf())
+            .header("Content-Type", "application/json")
+            .PUT(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of("timeZone", zone))))
+            .build();
+        return client.send(update, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> trackingAccess(HttpClient client, Browser browser, String path) throws Exception {
+        var read = request(path).header("Cookie", browser.cookie()).GET().build();
+        return client.send(read, HttpResponse.BodyHandlers.ofString());
     }
 
     private void assertSignedOut(HttpClient client, String cookie) throws Exception {
