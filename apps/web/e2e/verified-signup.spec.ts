@@ -773,8 +773,8 @@ test("sees the running Timer in a second tab and stops it over HTTPS", async ({
   await page.getByRole("button", { name: "Save time zone" }).click();
   const start = page.getByRole("button", { name: "Start", exact: true });
   await expect(start).toBeEnabled();
-  await start.press("Enter");
-  await expect(page.getByText("Running", { exact: true })).toBeVisible();
+  await page.reload();
+  await activateTimerWithKeyboard(page, "Start", "Stop");
 
   const secondTab = await context.newPage();
   await secondTab.setViewportSize({ width: 390, height: 844 });
@@ -787,9 +787,7 @@ test("sees the running Timer in a second tab and stops it over HTTPS", async ({
       response.request().method() === "POST" &&
       /\/api\/timers\/[^/]+\/stop$/.test(response.url()),
   );
-  const stop = secondTab.getByRole("button", { name: "Stop", exact: true });
-  await expect(stop).toBeEnabled();
-  await stop.press("Enter");
+  await activateTimerWithKeyboard(secondTab, "Stop", "Start");
   const response = await stopped;
   expect(new URL(response.url()).protocol).toBe("https:");
   expect(response.status()).toBe(200);
@@ -801,6 +799,38 @@ test("sees the running Timer in a second tab and stops it over HTTPS", async ({
   await expect(start).toBeEnabled();
   await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
 });
+
+async function activateTimerWithKeyboard(
+  page: Page,
+  action: "Start" | "Stop",
+  nextAction: "Start" | "Stop",
+) {
+  const resumeCsrf = Promise.withResolvers<void>();
+  await page.route(
+    "**/api/csrf",
+    async (route) => {
+      await resumeCsrf.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  const button = page.getByRole("button", { name: action, exact: true });
+  await expect(button).toBeEnabled();
+  await page.keyboard.press("Tab");
+  await expect(button).toBeFocused();
+  await page.keyboard.press("Enter");
+  try {
+    await expect(page.getByText("Checking your session…")).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Time tracking" }),
+    ).toBeHidden();
+  } finally {
+    resumeCsrf.resolve();
+  }
+  await expect(
+    page.getByRole("button", { name: nextAction, exact: true }),
+  ).toBeFocused();
+}
 
 test("replays uncertain Timer actions and keeps the save confirmation if refresh fails", async ({
   page,

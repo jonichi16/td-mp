@@ -1,8 +1,15 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { useStore } from "zustand";
 import { Button } from "../components/ui/button";
-import { readProblem } from "../lib/session";
+import { ApiProblemError } from "../lib/api";
 import {
   type CurrentTimer,
   readCurrentTimer,
@@ -11,16 +18,21 @@ import {
 } from "../lib/timer";
 import { useBrowserSession } from "./session-boundary";
 
-type TimerAction =
-  | { kind: "Start"; actionId: string }
-  | { kind: "Stop"; timerId: string };
+import type { TrackingStore } from "./tracking-store";
 
 type TimerSnapshot = CurrentTimer & { observedAt: number };
 
 type WriteFeedback = { role: "status" | "alert"; message: string };
 
-export function TimerPanel({ signal }: { signal: AbortSignal }) {
-  const { getCsrfToken, recoverCsrf, refreshSession } = useBrowserSession();
+export function TimerPanel({
+  signal,
+  store,
+}: {
+  signal: AbortSignal;
+  store: TrackingStore;
+}) {
+  const { getCsrfToken, recoverCsrf, refreshSession, status } =
+    useBrowserSession();
   const online = useSyncExternalStore(
     subscribeToConnection,
     () => navigator.onLine,
@@ -30,9 +42,33 @@ export function TimerPanel({ signal }: { signal: AbortSignal }) {
     signal,
     online,
   );
-  const [pending, setPending] = useState<TimerAction>();
-  const [writing, setWriting] = useState(false);
+  const submission = useStore(store, (state) => state.timerSubmission);
+  const pending = submission?.action;
+  const writing = submission?.phase === "writing";
   const [feedback, setFeedback] = useState<WriteFeedback>();
+
+  const actionButton = useRef<HTMLButtonElement>(null);
+  const actionFocus = useRef<"submitted" | "checking">(undefined);
+
+  useLayoutEffect(() => {
+    if (!actionFocus.current) return;
+    if (status === "checking") {
+      actionFocus.current = "checking";
+      return;
+    }
+    if (
+      status === "available" &&
+      actionFocus.current === "checking" &&
+      !signal.aborted &&
+      document.activeElement === document.body
+    ) {
+      actionButton.current?.focus();
+    }
+    actionFocus.current =
+      writing && document.activeElement === actionButton.current
+        ? "submitted"
+        : undefined;
+  }, [signal, status, writing]);
 
   const running = snapshot?.runningTimer;
   const actionLabel = pending
@@ -46,15 +82,23 @@ export function TimerPanel({ signal }: { signal: AbortSignal }) {
     (!pending && (refreshing || !snapshot || refreshFailed));
 
   async function submit() {
-    if (disabled || !navigator.onLine || signal.aborted) return;
-    const action: TimerAction =
-      pending ??
+    const currentSubmission = store.getState().timerSubmission;
+    if (
+      disabled ||
+      currentSubmission?.phase === "writing" ||
+      !navigator.onLine ||
+      signal.aborted
+    )
+      return;
+    const action =
+      currentSubmission?.action ??
       (running
-        ? { kind: "Stop", timerId: running.timerId }
-        : { kind: "Start", actionId: crypto.randomUUID() });
+        ? { kind: "Stop" as const, timerId: running.timerId }
+        : { kind: "Start" as const, actionId: crypto.randomUUID() });
     const expected = { state: "signedIn", accountSignal: signal } as const;
-    setWriting(true);
-    setPending(action);
+    actionFocus.current =
+      document.activeElement === actionButton.current ? "submitted" : undefined;
+    store.setState({ timerSubmission: { action, phase: "writing" } });
     setFeedback(undefined);
 
     try {
@@ -67,7 +111,7 @@ export function TimerPanel({ signal }: { signal: AbortSignal }) {
           await stopTimer(action.timerId, token, signal);
         }
         if (signal.aborted) return;
-        setPending(undefined);
+        store.setState({ timerSubmission: undefined });
         setFeedback({
           role: "status",
           message:
@@ -75,7 +119,8 @@ export function TimerPanel({ signal }: { signal: AbortSignal }) {
         });
       } catch (error) {
         if (signal.aborted) return;
-        const problem = readProblem(error);
+        const problem =
+          error instanceof ApiProblemError ? error.problem : undefined;
         let message = `Couldn’t confirm ${action.kind}. Retry the same action.`;
         if (problem?.type === "/api/problems/csrf-rejected") {
           const recovered = await recoverCsrf(
@@ -92,7 +137,7 @@ export function TimerPanel({ signal }: { signal: AbortSignal }) {
           problem?.type === "/api/problems/not-found" ||
           problem?.type === "/api/problems/malformed-request"
         ) {
-          setPending(undefined);
+          store.setState({ timerSubmission: undefined });
           message =
             problem.detail ??
             `Couldn’t ${action.kind.toLowerCase()} the Timer.`;
@@ -108,7 +153,9 @@ export function TimerPanel({ signal }: { signal: AbortSignal }) {
       }
     } finally {
       if (!signal.aborted) {
-        setWriting(false);
+        if (store.getState().timerSubmission) {
+          store.setState({ timerSubmission: { action, phase: "uncertain" } });
+        }
         refresh();
       }
     }
@@ -154,7 +201,7 @@ export function TimerPanel({ signal }: { signal: AbortSignal }) {
           )}
         </div>
         <div className="[&>button]:w-full [&>button[aria-disabled=true]]:cursor-not-allowed [&>button[aria-disabled=true]]:opacity-50">
-          <Button aria-disabled={disabled} onClick={submit}>
+          <Button aria-disabled={disabled} onClick={submit} ref={actionButton}>
             {writing
               ? pending?.kind === "Stop"
                 ? "Stopping…"
@@ -207,7 +254,8 @@ function useCurrentTimer(signal: AbortSignal, online: boolean) {
         if (readSignal.aborted) return;
         setRefreshFailed(true);
         if (
-          readProblem(error)?.type === "/api/problems/authentication-required"
+          error instanceof ApiProblemError &&
+          error.problem.type === "/api/problems/authentication-required"
         ) {
           void refreshSession();
         }

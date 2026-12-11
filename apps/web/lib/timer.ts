@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { api } from "./api";
+import { ApiProblemError, api, readProblem } from "./api";
 
 const timeout = 15_000;
 const startedTimer = z.object({
@@ -18,10 +18,12 @@ const currentTimer = z.object({
 export type CurrentTimer = z.infer<typeof currentTimer>;
 
 export async function readCurrentTimer(signal: AbortSignal) {
-  const response = await api.get<unknown>("/timers/current", {
-    signal,
-    timeout,
-  });
+  const response = await api
+    .get<unknown>("/timers/current", {
+      signal,
+      timeout,
+    })
+    .catch(throwTimerError);
   return currentTimer.parse(response.data);
 }
 
@@ -30,11 +32,13 @@ export async function startTimer(
   csrf: string,
   signal: AbortSignal,
 ) {
-  const response = await api.post<unknown>(
-    "/timers/start",
-    { actionId },
-    { headers: { "X-CSRF-TOKEN": csrf }, signal, timeout },
-  );
+  const response = await api
+    .post<unknown>(
+      "/timers/start",
+      { actionId },
+      { headers: { "X-CSRF-TOKEN": csrf }, signal, timeout },
+    )
+    .catch(throwTimerError);
   return startedTimer.parse(response.data);
 }
 
@@ -43,10 +47,17 @@ export async function stopTimer(
   csrf: string,
   signal: AbortSignal,
 ) {
-  const response = await api.post<unknown>(
-    `/timers/${timerId}/stop`,
-    undefined,
-    { headers: { "X-CSRF-TOKEN": csrf }, signal, timeout },
-  );
+  const response = await api
+    .post<unknown>(`/timers/${timerId}/stop`, undefined, {
+      headers: { "X-CSRF-TOKEN": csrf },
+      signal,
+      timeout,
+    })
+    .catch(throwTimerError);
   return stoppedTimer.parse(response.data);
+}
+
+function throwTimerError(error: unknown): never {
+  const problem = readProblem(error);
+  throw problem ? new ApiProblemError(problem) : error;
 }

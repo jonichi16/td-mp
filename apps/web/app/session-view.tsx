@@ -9,6 +9,7 @@ import { useBrowserSession } from "./session-boundary";
 import { SessionCheck } from "./session-check";
 import { TimeZoneForm } from "./time-zone-form";
 import { TimerPanel } from "./timer-panel";
+import { createTrackingStore } from "./tracking-store";
 
 export function SessionView() {
   const { session, account, status } = useBrowserSession();
@@ -87,15 +88,28 @@ function PrivateAccount({
       {session.state === "setupRequired" ? (
         <TimeZoneForm signal={signal} />
       ) : (
-        <>
-          <p>{session.timeZone}</p>
-          <TimerPanel signal={signal} />
-        </>
+        <TrackingScreen signal={signal} timeZone={session.timeZone} />
       )}
       {error && <p role="alert">{error}</p>}
       <Button disabled={pending} onClick={leaveAccount}>
         {pending ? "Signing out…" : "Sign out"}
       </Button>
     </section>
+  );
+}
+
+function TrackingScreen({
+  signal,
+  timeZone,
+}: {
+  signal: AbortSignal;
+  timeZone: string;
+}) {
+  const [store] = useState(createTrackingStore);
+  return (
+    <>
+      <p>{timeZone}</p>
+      <TimerPanel signal={signal} store={store} />
+    </>
   );
 }
