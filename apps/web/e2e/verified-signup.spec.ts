@@ -283,7 +283,10 @@ for (const loseResponse of [false, true]) {
         .getByRole("link", { name: "Sign in", exact: true })
         .click();
       await recovery.getByRole("link", { name: "Forgot password?" }).click();
-      await recovery.getByLabel("Email address").fill(email.toUpperCase());
+      await expect(recovery).toHaveURL(/\/forgot-password$/);
+      await recovery
+        .getByRole("textbox", { name: "Email address", exact: true })
+        .fill(email.toUpperCase());
       await recovery.getByRole("button", { name: "Send reset link" }).click();
       await expect(
         recovery.getByText(
@@ -326,7 +329,12 @@ for (const loseResponse of [false, true]) {
         "new-password",
       );
       await passwordInput.fill(newPassword);
-      const session = resettingTab.waitForResponse("**/api/session");
+      const session = resettingTab.waitForResponse(
+        async (response) =>
+          response.url().endsWith("/api/session") &&
+          response.ok() &&
+          (await response.json()).state === "signedOut",
+      );
       await resettingTab
         .getByRole("button", { name: "Reset password" })
         .click();
@@ -350,7 +358,10 @@ for (const loseResponse of [false, true]) {
       await resettingTab
         .getByRole("link", { name: "Sign in", exact: true })
         .click();
-      await resettingTab.getByLabel("Email address").fill(email);
+      await expect(resettingTab).toHaveURL(/\/sign-in$/);
+      await resettingTab
+        .getByRole("textbox", { name: "Email address", exact: true })
+        .fill(email);
       await resettingTab
         .getByLabel("Password", { exact: true })
         .fill(newPassword);

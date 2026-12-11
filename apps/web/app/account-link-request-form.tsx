@@ -1,6 +1,6 @@
 "use client";
 
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useId, useState } from "react";
 import { z } from "zod";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -57,6 +57,7 @@ function AccountLinkRequestForm({
   retryMessage: string;
 }) {
   const { getCsrfToken, refreshCsrf } = useBrowserSession();
+  const emailId = useId();
   const [email, setEmail] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [pending, setPending] = useState(false);
@@ -106,13 +107,13 @@ function AccountLinkRequestForm({
   return (
     <form className="max-w-sm space-y-3" onSubmit={send}>
       {heading && <h2 className="font-semibold text-xl">{heading}</h2>}
-      <label className="block font-medium" htmlFor="account-link-email">
+      <label className="block font-medium" htmlFor={emailId}>
         Email address
       </label>
       <Input
         autoComplete="email"
         disabled={pending}
-        id="account-link-email"
+        id={emailId}
         name="email"
         onChange={(event) => {
           setEmail(event.target.value);
