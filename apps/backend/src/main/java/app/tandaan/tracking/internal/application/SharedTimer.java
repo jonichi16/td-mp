@@ -3,7 +3,7 @@ package app.tandaan.tracking.internal.application;
 import app.tandaan.accounts.access.AccountAccess;
 import app.tandaan.tracking.internal.persistence.TimerRecords;
 import app.tandaan.tracking.internal.persistence.TimerRecords.CurrentTimer;
-import app.tandaan.tracking.internal.persistence.TimerRecords.RunningTimer;
+import app.tandaan.tracking.internal.persistence.TimerRecords.TimerStart;
 import app.tandaan.tracking.internal.persistence.TimerRecords.StoppedTimer;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -25,7 +25,7 @@ public class SharedTimer {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public RunningTimer start(UUID actionId) {
+    public TimerStart start(UUID actionId) {
         UUID accountId = accounts.requireReadyAccount().accountId();
         timers.lockAccount(accountId);
 
@@ -59,13 +59,13 @@ public class SharedTimer {
         return stopped;
     }
 
-    private RunningTimer startNewTimer(UUID accountId) {
+    private TimerStart startNewTimer(UUID accountId) {
         var acceptedAt = timers.acceptanceTime();
         if (timers.hasEntryEndingAfter(accountId, acceptedAt)) {
             throw new RetryableClock();
         }
 
-        var running = new RunningTimer(UUID.randomUUID(), acceptedAt);
+        var running = new TimerStart(UUID.randomUUID(), acceptedAt);
         timers.insertTimer(accountId, running);
         return running;
     }

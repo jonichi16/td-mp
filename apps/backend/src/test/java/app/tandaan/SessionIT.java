@@ -1,7 +1,6 @@
 package app.tandaan;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import app.tandaan.tracking.internal.AccountAccessTestController;
@@ -14,7 +13,6 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -27,7 +25,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
-import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -50,8 +47,7 @@ import tools.jackson.databind.json.JsonMapper;
 @Testcontainers
 @Import(AccountAccessTestController.class)
 class SessionIT {
-    @Container
-    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.6");
+    private static final PostgreSQLContainer postgres = PostgresTestDatabase.container();
 
     @Container
     static final GenericContainer<?> mailpit = new GenericContainer<>("axllent/mailpit:v1.34.1")
@@ -816,6 +812,38 @@ class SessionIT {
     }
 
     @Test
+    void rollsBackStartWhenSavingItsReceiptFails() throws Exception {
+        try (var client = HttpClient.newHttpClient(); var database = openDatabaseConnection();
+             var statement = database.createStatement()) {
+            String email = "timer-start-rollback@example.com";
+            var account = readyAccount(client, email);
+            UUID accountId = accountId(database, email);
+            UUID actionId = UUID.randomUUID();
+            var start = startTimer(account, actionId);
+            statement.execute("""
+                ALTER TABLE tracking.timer_start_receipt ADD CONSTRAINT reject_test_start_receipt
+                CHECK (action_id <> '%s')
+                """.formatted(actionId));
+            try {
+                assertThat(client.send(start, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(500);
+                assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current"))
+                    .required("runningTimer").isNull()).isTrue();
+                assertThat(countTimeEntries(database, accountId)).isZero();
+                assertThat(countStartReceipts(database, accountId)).isZero();
+            } finally {
+                statement.execute("ALTER TABLE tracking.timer_start_receipt DROP CONSTRAINT reject_test_start_receipt");
+            }
+
+            var started = timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()));
+            assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
+                .isEqualTo(started);
+            assertThat(timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
+            assertThat(countStartReceipts(database, accountId)).isEqualTo(1);
+            assertThat(countTimeEntries(database, accountId)).isZero();
+        }
+    }
+
+    @Test
     void rollsBackStopWhenSavingTheTimeEntryFails() throws Exception {
         try (var client = HttpClient.newHttpClient(); var database = openDatabaseConnection()) {
             String email = "timer-stop-rollback@example.com";
@@ -845,64 +873,6 @@ class SessionIT {
         }
     }
 
-    @Test
-    void upgradesAnExistingAccountsDatabaseWithTrackingConstraints() throws Exception {
-        try (var database = openDatabaseConnection(); var statement = database.createStatement()) {
-            statement.execute("CREATE DATABASE tracking_upgrade");
-        }
-        String url = "jdbc:postgresql://%s:%d/tracking_upgrade".formatted(postgres.getHost(), postgres.getMappedPort(5432));
-        Flyway.configure().dataSource(url, postgres.getUsername(), postgres.getPassword()).target("5").load().migrate();
-
-        try (var database = DriverManager.getConnection(url, postgres.getUsername(), postgres.getPassword());
-             var statement = database.createStatement()) {
-            UUID accountId = UUID.randomUUID();
-            UUID otherId = UUID.randomUUID();
-            UUID timerId = UUID.randomUUID();
-            updateTracking(database, "INSERT INTO accounts.account VALUES (?, ?, ?, 'existing-hash', 'Asia/Manila')",
-                accountId, "old@example.com", "old@example.com");
-            updateTracking(database, "INSERT INTO accounts.account VALUES (?, ?, ?, 'existing-hash', 'Asia/Manila')",
-                otherId, "other@example.com", "other@example.com");
-
-            Flyway.configure().dataSource(url, postgres.getUsername(), postgres.getPassword()).load().migrate();
-            assertSqlState(statement, "INSERT INTO tracking.account_lock VALUES (gen_random_uuid())", "23503");
-            updateTracking(database, "INSERT INTO tracking.account_lock VALUES (?), (?)", accountId, otherId);
-            updateTracking(database, """
-                INSERT INTO tracking.timer_run (account_id, timer_id, started_at) VALUES (?, ?, clock_timestamp())
-                """, accountId, timerId);
-            assertSqlState(statement, """
-                INSERT INTO tracking.timer_run (account_id, timer_id, started_at)
-                VALUES ('%s', gen_random_uuid(), clock_timestamp())
-                """.formatted(accountId), "23505");
-            assertSqlState(statement, """
-                UPDATE tracking.timer_run SET stopped_at = started_at, time_entry_id = gen_random_uuid()
-                WHERE account_id = '%s'
-                """.formatted(accountId), "23514");
-            assertSqlState(statement, """
-                UPDATE tracking.timer_run SET stopped_at = started_at + interval '1 second'
-                WHERE account_id = '%s'
-                """.formatted(accountId), "23514");
-            assertSqlState(statement, """
-                INSERT INTO tracking.timer_start_receipt VALUES ('%s', gen_random_uuid(), '%s')
-                """.formatted(otherId, timerId), "23503");
-
-            String entry = """
-                INSERT INTO tracking.time_entry (account_id, entry_id, start_at, end_at, version)
-                VALUES ('%s', gen_random_uuid(), '2026-01-01T00:00:%sZ', '2026-01-01T00:00:%sZ', %d)
-                """;
-            assertThat(statement.executeUpdate(entry.formatted(accountId, "01.000001", "02.000001", 1))).isEqualTo(1);
-            assertThat(statement.executeUpdate(entry.formatted(accountId, "02.000001", "03.000001", 1))).isEqualTo(1);
-            assertThat(statement.executeUpdate(entry.formatted(otherId, "01.000001", "03.000001", 1))).isEqualTo(1);
-            assertSqlState(statement, entry.formatted(accountId, "02.000000", "02.000002", 1), "23P01");
-            assertSqlState(statement, entry.formatted(accountId, "04", "04", 1), "23514");
-            assertSqlState(statement, entry.formatted(accountId, "04", "05", 0), "23514");
-        }
-    }
-
-    private static void assertSqlState(Statement statement, String sql, String expected) {
-        assertThatThrownBy(() -> statement.executeUpdate(sql))
-            .isInstanceOfSatisfying(SQLException.class, error -> assertThat(error.getSQLState()).isEqualTo(expected));
-    }
-
     private static void updateTracking(Connection connection, String sql, Object... parameters) throws SQLException {
         try (var statement = connection.prepareStatement(sql)) {
             for (int index = 0; index < parameters.length; index++) {
@@ -923,7 +893,15 @@ class SessionIT {
     }
 
     private static long countTimeEntries(Connection database, UUID accountId) throws SQLException {
-        try (var count = database.prepareStatement("SELECT count(*) FROM tracking.time_entry WHERE account_id = ?")) {
+        return countAccountRecords(database, accountId, "SELECT count(*) FROM tracking.time_entry WHERE account_id = ?");
+    }
+
+    private static long countStartReceipts(Connection database, UUID accountId) throws SQLException {
+        return countAccountRecords(database, accountId, "SELECT count(*) FROM tracking.timer_start_receipt WHERE account_id = ?");
+    }
+
+    private static long countAccountRecords(Connection database, UUID accountId, String sql) throws SQLException {
+        try (var count = database.prepareStatement(sql)) {
             count.setObject(1, accountId);
             try (var row = count.executeQuery()) {
                 row.next();

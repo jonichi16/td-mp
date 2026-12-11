@@ -47,7 +47,7 @@ public class TimerRecords {
         return jdbc.sql("SELECT clock_timestamp()").query(OffsetDateTime.class).single().toInstant();
     }
 
-    public Optional<RunningTimer> findStartReceipt(UUID accountId, UUID actionId) {
+    public Optional<TimerStart> findStartReceipt(UUID accountId, UUID actionId) {
         return jdbc.sql("""
             SELECT run.timer_id, run.started_at
             FROM tracking.timer_start_receipt AS receipt
@@ -60,7 +60,7 @@ public class TimerRecords {
             .optional();
     }
 
-    public Optional<RunningTimer> findRunning(UUID accountId) {
+    public Optional<TimerStart> findRunning(UUID accountId) {
         return jdbc.sql("""
             SELECT timer_id, started_at FROM tracking.timer_run
             WHERE account_id = :accountId AND stopped_at IS NULL
@@ -80,7 +80,7 @@ public class TimerRecords {
             .single();
     }
 
-    public void insertTimer(UUID accountId, RunningTimer timer) {
+    public void insertTimer(UUID accountId, TimerStart timer) {
         jdbc.sql("""
             INSERT INTO tracking.timer_run (account_id, timer_id, started_at)
             VALUES (:accountId, :timerId, :startedAt)
@@ -136,8 +136,8 @@ public class TimerRecords {
             .update();
     }
 
-    private static RunningTimer started(ResultSet result) throws SQLException {
-        return new RunningTimer(result.getObject("timer_id", UUID.class), instant(result, "started_at"));
+    private static TimerStart started(ResultSet result) throws SQLException {
+        return new TimerStart(result.getObject("timer_id", UUID.class), instant(result, "started_at"));
     }
 
     private static Instant instant(ResultSet result, String column) throws SQLException {
@@ -145,9 +145,9 @@ public class TimerRecords {
         return timestamp == null ? null : timestamp.toInstant();
     }
 
-    public record CurrentTimer(Instant serverNow, RunningTimer runningTimer) {}
+    public record CurrentTimer(Instant serverNow, TimerStart runningTimer) {}
 
-    public record RunningTimer(UUID timerId, Instant startedAt) {}
+    public record TimerStart(UUID timerId, Instant startedAt) {}
 
     public record TimerRun(Instant startedAt, Instant stoppedAt, UUID timeEntryId) {}
 

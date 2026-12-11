@@ -2,7 +2,7 @@ package app.tandaan.tracking.internal.web;
 
 import app.tandaan.tracking.internal.application.SharedTimer;
 import app.tandaan.tracking.internal.persistence.TimerRecords.CurrentTimer;
-import app.tandaan.tracking.internal.persistence.TimerRecords.RunningTimer;
+import app.tandaan.tracking.internal.persistence.TimerRecords.TimerStart;
 import app.tandaan.tracking.internal.persistence.TimerRecords.StoppedTimer;
 import java.net.URI;
 import java.util.UUID;
@@ -34,7 +34,7 @@ class TimerController {
     }
 
     @PostMapping(path = "/start", consumes = MediaType.APPLICATION_JSON_VALUE)
-    RunningTimer start(@RequestBody JsonNode input) {
+    TimerStart start(@RequestBody JsonNode input) {
         var value = input.path("actionId");
         if (!value.isString()) {
             throw new MalformedRequest();
