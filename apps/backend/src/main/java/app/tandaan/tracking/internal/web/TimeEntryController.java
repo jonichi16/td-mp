@@ -1,12 +1,15 @@
 package app.tandaan.tracking.internal.web;
 
+import static app.tandaan.tracking.internal.web.TrackingRequests.parseUuid;
+import static app.tandaan.tracking.internal.web.TrackingRequests.problem;
+import static app.tandaan.tracking.internal.web.TrackingRequests.requiredText;
+
 import app.tandaan.tracking.internal.application.TimeEntries;
 import app.tandaan.tracking.internal.application.TimeEntries.AddReceipt;
 import app.tandaan.tracking.internal.application.TimeEntries.Endpoint;
 import app.tandaan.tracking.internal.application.TimeEntries.ManualEntry;
 import app.tandaan.tracking.internal.application.TimeEntries.TimeEntry;
-import java.net.URI;
-import java.util.UUID;
+import app.tandaan.tracking.internal.web.TrackingRequests.MalformedRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
@@ -88,35 +91,7 @@ class TimeEntryController {
         return new Endpoint(requiredText(input.path("localDateTime")), optionalText(input.path("offset")));
     }
 
-    private static String requiredText(JsonNode value) {
-        if (!value.isString()) {
-            throw new MalformedRequest();
-        }
-        return value.asString();
-    }
-
     private static String optionalText(JsonNode value) {
         return value.isMissingNode() || value.isNull() ? null : requiredText(value);
     }
-
-    private static UUID parseUuid(String value) {
-        UUID id;
-        try {
-            id = UUID.fromString(value);
-        } catch (IllegalArgumentException invalid) {
-            throw new MalformedRequest();
-        }
-        if (!id.toString().equalsIgnoreCase(value)) {
-            throw new MalformedRequest();
-        }
-        return id;
-    }
-
-    private static ProblemDetail problem(HttpStatus status, String type, String detail) {
-        var problem = ProblemDetail.forStatusAndDetail(status, detail);
-        problem.setType(URI.create("/api/problems/" + type));
-        return problem;
-    }
-
-    private static final class MalformedRequest extends RuntimeException {}
 }

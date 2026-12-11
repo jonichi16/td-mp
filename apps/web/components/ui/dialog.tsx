@@ -1,38 +1,23 @@
 "use client";
 
-import { type ReactNode, useLayoutEffect, useRef } from "react";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
+import type { ComponentProps } from "react";
 
-export function Dialog({
-  children,
-  labelId,
-  open,
-  onDismiss,
-}: {
-  children: ReactNode;
-  labelId: string;
-  open: boolean;
-  onDismiss: () => void;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
+export const Dialog = DialogPrimitive.Root;
+export const DialogTrigger = DialogPrimitive.Trigger;
+export const DialogTitle = DialogPrimitive.Title;
+export const DialogDescription = DialogPrimitive.Description;
 
-  useLayoutEffect(() => {
-    const dialog = ref.current;
-    if (open && dialog && !dialog.open) dialog.showModal();
-  }, [open]);
-
-  if (!open) return null;
-
+export function DialogContent(
+  props: Omit<ComponentProps<typeof DialogPrimitive.Content>, "className">,
+) {
   return (
-    <dialog
-      aria-labelledby={labelId}
-      className="m-auto max-h-[calc(100%-2rem)] w-[calc(100%-2rem)] max-w-md rounded-lg border border-input bg-background p-5 text-foreground backdrop:bg-black/50"
-      onCancel={(event) => {
-        event.preventDefault();
-        onDismiss();
-      }}
-      ref={ref}
-    >
-      {children}
-    </dialog>
+    <DialogPrimitive.Portal>
+      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50" />
+      <DialogPrimitive.Content
+        {...props}
+        className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100%-2rem)] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-input bg-background p-5 text-foreground"
+      />
+    </DialogPrimitive.Portal>
   );
 }

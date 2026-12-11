@@ -31,7 +31,7 @@ export function TimerPanel({
   signal: AbortSignal;
   store: TrackingStore;
 }) {
-  const { getCsrfToken, recoverCsrf, refreshSession, status } =
+  const { getCsrfToken, recoverTrackingWriteSession, status } =
     useBrowserSession();
   const online = useSyncExternalStore(
     subscribeToConnection,
@@ -131,15 +131,14 @@ export function TimerPanel({
         const problem =
           error instanceof ApiProblemError ? error.problem : undefined;
         let message = `Couldn’t confirm ${action.kind}. Retry the same action.`;
-        if (problem?.type === "/api/problems/csrf-rejected") {
-          const recovered = await recoverCsrf(
-            expected,
-            `Session refreshed. Retry ${action.kind}.`,
-          );
-          if (!recovered) return;
-          message = recovered;
-        } else if (problem?.type === "/api/problems/authentication-required") {
-          await refreshSession();
+        const recovery = await recoverTrackingWriteSession(
+          expected,
+          problem?.type,
+          `Session refreshed. Retry ${action.kind}.`,
+        );
+        if (recovery?.kind === "csrf") {
+          if (!recovery.message) return;
+          message = recovery.message;
         } else if (problem?.type === "/api/problems/retryable-clock") {
           message = `The server clock prevented ${action.kind}. Try again.`;
         } else if (

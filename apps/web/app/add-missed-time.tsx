@@ -2,6 +2,7 @@
 
 import {
   type FormEvent,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -9,7 +10,13 @@ import {
 } from "react";
 import { useStore } from "zustand";
 import { Button } from "../components/ui/button";
-import { Dialog } from "../components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+} from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
 import { ApiProblemError, type FieldError } from "../lib/api";
 import { addTimeEntry, localDateTime } from "../lib/time-entry";
@@ -36,7 +43,7 @@ export function AddMissedTime({
   store: TrackingStore;
   timeZone: string;
 }) {
-  const { status, getCsrfToken, recoverCsrf, refreshSession } =
+  const { status, getCsrfToken, recoverTrackingWriteSession, refreshSession } =
     useBrowserSession();
   const submission = useStore(store, (state) => state.addSubmission);
   const writing = submission?.phase === "writing";
@@ -49,7 +56,6 @@ export function AddMissedTime({
   const [fieldErrors, setFieldErrors] = useState<EndpointErrors>({});
   const [saved, setSaved] = useState(false);
 
-  const titleId = useId();
   const descriptionId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const submitButton = useRef<HTMLButtonElement>(null);
@@ -58,7 +64,7 @@ export function AddMissedTime({
   const focusTarget = useRef<FocusTarget>(undefined);
   const zoneChanged = draftZone !== timeZone;
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (status !== "available") return;
     if (!open && restoreFocus.current) {
       restoreFocus.current = false;
@@ -66,19 +72,27 @@ export function AddMissedTime({
     }
   }, [open, status]);
 
-  useLayoutEffect(() => {
+  function focusAfterFeedback() {
     if (!open || writing || status !== "available" || !focusTarget.current) {
-      return;
+      return false;
     }
     const target = focusTarget.current;
+    const field =
+      !zoneChanged && target !== "submit" && draft[target].choices
+        ? `${target}-offset`
+        : target;
+    const element =
+      target === "submit"
+        ? submitButton.current
+        : form.current?.querySelector<HTMLElement>(`[name="${field}"]`);
+    if (!element) return false;
     focusTarget.current = undefined;
-    if (target === "submit") {
-      submitButton.current?.focus();
-    } else {
-      const field =
-        !zoneChanged && draft[target].choices ? `${target}-offset` : target;
-      form.current?.querySelector<HTMLElement>(`[name="${field}"]`)?.focus();
-    }
+    element.focus();
+    return true;
+  }
+
+  useLayoutEffect(() => {
+    focusAfterFeedback();
   });
 
   function close() {
@@ -166,25 +180,24 @@ export function AddMissedTime({
       if (signal.aborted) return;
       const problem =
         error instanceof ApiProblemError ? error.problem : undefined;
+      const recovery = writeSent
+        ? await recoverTrackingWriteSession(
+            expectedSession,
+            problem?.type,
+            "Session refreshed. Try saving again.",
+          )
+        : undefined;
       let retry = Boolean(pending) || writeSent;
       let message = "Couldn’t confirm Add. Retry the same submission.";
       focusTarget.current = "submit";
       if (!writeSent) {
         message = "Couldn’t check your session. Try again.";
-      } else if (problem?.type === "/api/problems/csrf-rejected") {
+      } else if (recovery) {
         retry = Boolean(pending);
         message =
-          (await recoverCsrf(
-            expectedSession,
-            "Session refreshed. Try saving again.",
-          )) ?? "";
-      } else if (
-        problem?.type === "/api/problems/authentication-required" ||
-        problem?.type === "/api/problems/setup-required"
-      ) {
-        retry = Boolean(pending);
-        message = "Check your session, then try again.";
-        await refreshSession();
+          recovery.kind === "csrf"
+            ? (recovery.message ?? "")
+            : "Check your session, then try again.";
       } else if (problem?.type === "/api/problems/time-zone-changed") {
         retry = false;
         message =
@@ -216,35 +229,40 @@ export function AddMissedTime({
   }
 
   return (
-    <>
-      <Button
-        aria-haspopup="dialog"
-        onClick={() => {
-          setSaved(false);
-          if (!submission) setDraftZone(timeZone);
-          setOpen(true);
-        }}
-        ref={trigger}
-      >
-        {submission?.phase === "uncertain" ? "Retry Add" : "Add missed time"}
-      </Button>
+    <Dialog
+      open={open && status === "available"}
+      onOpenChange={(next) => {
+        if (!next) {
+          close();
+          return;
+        }
+        setSaved(false);
+        if (!submission) setDraftZone(timeZone);
+        setOpen(true);
+      }}
+    >
+      <DialogTrigger asChild>
+        <Button ref={trigger}>
+          {submission?.phase === "uncertain" ? "Retry Add" : "Add missed time"}
+        </Button>
+      </DialogTrigger>
       {saved && <p role="status">Time Entry saved.</p>}
-      <Dialog
-        labelId={titleId}
-        onDismiss={close}
-        open={open && status === "available"}
+      <DialogContent
+        onCloseAutoFocus={(event) => event.preventDefault()}
+        onOpenAutoFocus={(event) => {
+          if (focusAfterFeedback()) event.preventDefault();
+        }}
+        onPointerDownOutside={(event) => event.preventDefault()}
       >
         <form className="space-y-3" noValidate onSubmit={submit} ref={form}>
-          <h4 className="font-semibold text-lg" id={titleId}>
-            Add missed time
-          </h4>
-          {zoneChanged ? (
-            <p role="status">
-              Review your draft in the saved time zone, {timeZone}.
-            </p>
-          ) : (
-            <p>Times are in {timeZone}.</p>
-          )}
+          <DialogTitle asChild>
+            <h4 className="font-semibold text-lg">Add missed time</h4>
+          </DialogTitle>
+          <DialogDescription role={zoneChanged ? "status" : undefined}>
+            {zoneChanged
+              ? `Review your draft in the saved time zone, ${timeZone}.`
+              : `Times are in ${timeZone}.`}
+          </DialogDescription>
           <fieldset className="space-y-3" disabled={Boolean(submission)}>
             {endpoints.map((field) => (
               <TimeField
@@ -280,8 +298,8 @@ export function AddMissedTime({
             </Button>
           </div>
         </form>
-      </Dialog>
-    </>
+      </DialogContent>
+    </Dialog>
   );
 }
 

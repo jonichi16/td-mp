@@ -152,7 +152,6 @@ function useHistory(
   }>();
   const [failedRequest, setFailedRequest] = useState<HistoryRead>();
   const page = loaded?.revision === revision ? loaded.page : undefined;
-  const through = selectedDate ?? confirmedDate;
   const date = selectedDate ?? today ?? "";
   const day = page?.days.find((value) => value.date === date);
   const failed =
@@ -187,12 +186,12 @@ function useHistory(
     async function load() {
       try {
         const result = await readHistory(
-          continuation ?? { through, timeZone },
+          continuation ?? { through: selectedDate, timeZone },
           readSignal,
         );
         if (!isCurrent()) return;
         setLoaded({ page: result, revision });
-        if (!through) setConfirmedToday({ date: result.through, reset });
+        if (!selectedDate) setConfirmedToday({ date: result.through, reset });
       } catch (error) {
         if (!isCurrent()) return;
         setFailedRequest({ date: selectedDate, revision });
@@ -221,16 +220,13 @@ function useHistory(
     signal,
     status,
     store,
-    through,
     timeZone,
   ]);
 
   function select(value: string) {
     if (!value || value < "0001-01-01" || !today || value > today) return;
     setFailedRequest(undefined);
-    store.setState({
-      historyDate: value === today ? undefined : { date: value, timeZone },
-    });
+    store.setState({ historyDate: { date: value, timeZone } });
   }
 
   return {

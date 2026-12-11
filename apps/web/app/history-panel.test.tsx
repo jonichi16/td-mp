@@ -7,10 +7,15 @@ import {
   cleanup,
   fireEvent,
   render,
+  screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import type { AxiosAdapter, InternalAxiosRequestConfig } from "axios";
+import {
+  type AxiosAdapter,
+  AxiosError,
+  type InternalAxiosRequestConfig,
+} from "axios";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api } from "../lib/api";
 import { SessionBoundary } from "./session-boundary";
@@ -56,6 +61,7 @@ function renderTracking(
   history: AxiosAdapter,
   timer?: AxiosAdapter,
   timeZone = session.timeZone,
+  add?: AxiosAdapter,
 ) {
   const readySession = { ...session, timeZone };
   api.defaults.adapter = async (config) => {
@@ -68,6 +74,7 @@ function renderTracking(
       return response(config, { runningTimer: null, serverNow: endAt });
     }
     if (config.url === "/history") return history(config);
+    if (add && config.url === "/time-entries") return add(config);
     throw new Error(`Unexpected request to ${config.url}`);
   };
   const view = render(
@@ -225,6 +232,171 @@ test("resets History across saved-zone midnight after replaying Stop when refres
   ).toBeVisible();
   expect(date).toHaveValue(retryDay);
   expect(timer.getByText("Time Entry saved.")).toBeVisible();
+});
+
+test("replays an uncertain Add and independently retries the latest History after midnight", async () => {
+  vi.setSystemTime(new Date("2025-12-15T15:59:59Z"));
+  const afterMidnight = "2025-12-16";
+  const historyReads: (string | undefined)[] = [];
+  const writes: unknown[] = [];
+  let today = through;
+  let failRefresh = false;
+  const view = renderTracking(
+    async (config) => {
+      historyReads.push(config.params.through);
+      if (failRefresh) throw new Error("History service unavailable");
+      return response(config, emptyPage(config.params.through ?? today));
+    },
+    undefined,
+    session.timeZone,
+    async (config) => {
+      writes.push(JSON.parse(config.data));
+      if (writes.length === 1)
+        return response(config, { timeEntryId: "invalid" });
+      failRefresh = true;
+      return response(config, { timeEntryId: portion.timeEntry.entryId });
+    },
+  );
+  const history = within(await view.findByRole("region", { name: "History" }));
+  await history.findByText("No Time Entries for this day.");
+  const trigger = history.getByRole("button", { name: "Add missed time" });
+  fireEvent.click(trigger);
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Add missed time" }),
+  );
+  fireEvent.change(dialog.getByLabelText("Start"), {
+    target: { value: "2025-12-14T09:01:02" },
+  });
+  fireEvent.change(dialog.getByLabelText("End"), {
+    target: { value: "2025-12-14T09:11:12" },
+  });
+  fireEvent.change(dialog.getByLabelText("Description (optional)"), {
+    target: { value: "Reading" },
+  });
+  fireEvent.click(dialog.getByRole("button", { name: "Save Time Entry" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Couldn’t confirm Add.",
+  );
+  const uncertain = within(
+    screen.getByRole("dialog", { name: "Add missed time" }),
+  );
+  fireEvent.click(uncertain.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(trigger).toHaveFocus());
+
+  vi.setSystemTime(new Date("2025-12-15T16:00:01Z"));
+  today = afterMidnight;
+  fireEvent.click(history.getByRole("button", { name: "Retry Add" }));
+  const reopened = within(
+    await screen.findByRole("dialog", { name: "Add missed time" }),
+  );
+  expect(reopened.getByLabelText("Start")).toHaveValue("2025-12-14T09:01:02");
+  expect(reopened.getByLabelText("Description (optional)")).toHaveValue(
+    "Reading",
+  );
+  fireEvent.click(reopened.getByRole("button", { name: "Retry Add" }));
+  expect(await history.findByText("Time Entry saved.")).toBeVisible();
+  expect(await history.findByRole("alert")).toHaveTextContent(
+    "Couldn’t load history.",
+  );
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual(writes[0]);
+  expect(writes[0]).toMatchObject({
+    actionId: expect.any(String),
+    timeZone: "Asia/Manila",
+    start: { localDateTime: "2025-12-14T09:01:02" },
+    end: { localDateTime: "2025-12-14T09:11:12" },
+    description: "Reading",
+  });
+
+  failRefresh = false;
+  fireEvent.click(history.getByRole("button", { name: "Retry refresh" }));
+  await history.findByText("No Time Entries for this day.");
+  expect(history.getByText("Time Entry saved.")).toBeVisible();
+  expect(history.getByLabelText("History date")).toHaveValue(afterMidnight);
+  expect(historyReads).toEqual([undefined, undefined, undefined]);
+  expect(writes).toHaveLength(2);
+});
+
+test("preserves a rejected draft and refreshes the explicitly selected Calendar Day", async () => {
+  const older = "2025-12-02";
+  const historyReads: (string | undefined)[] = [];
+  const writes: Array<{ actionId: string; start: { offset?: string } }> = [];
+  const view = renderTracking(
+    async (config) => {
+      historyReads.push(config.params.through);
+      return response(config, emptyPage(config.params.through ?? through));
+    },
+    undefined,
+    "America/New_York",
+    async (config) => {
+      writes.push(JSON.parse(config.data));
+      if (writes.length === 1) {
+        throw new AxiosError(
+          "Validation failed",
+          undefined,
+          config,
+          undefined,
+          {
+            ...response(config, {
+              type: "/api/problems/validation-failed",
+              title: "Validation failed",
+              status: 422,
+              errors: [
+                {
+                  pointer: "/start",
+                  code: "repeated-local-time",
+                  detail: "Choose an occurrence for this repeated time.",
+                  offsetChoices: ["-04:00", "-05:00"],
+                },
+              ],
+            }),
+            status: 422,
+          },
+        );
+      }
+      return response(config, { timeEntryId: portion.timeEntry.entryId });
+    },
+  );
+  const history = within(await view.findByRole("region", { name: "History" }));
+  await history.findByText("No Time Entries for this day.");
+  fireEvent.change(history.getByLabelText("History date"), {
+    target: { value: older },
+  });
+  await history.findByText("No Time Entries for this day.");
+  fireEvent.click(history.getByRole("button", { name: "Add missed time" }));
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Add missed time" }),
+  );
+  fireEvent.change(dialog.getByLabelText("Start"), {
+    target: { value: "2021-11-07T01:10:00" },
+  });
+  fireEvent.change(dialog.getByLabelText("End"), {
+    target: { value: "2021-11-07T02:10:00" },
+  });
+  fireEvent.change(dialog.getByLabelText("Description (optional)"), {
+    target: { value: "Reading" },
+  });
+  fireEvent.click(dialog.getByRole("button", { name: "Save Time Entry" }));
+
+  const occurrence = await screen.findByLabelText("Start occurrence");
+  expect(occurrence).toHaveFocus();
+  const rejected = within(
+    screen.getByRole("dialog", { name: "Add missed time" }),
+  );
+  expect(rejected.getByLabelText("End")).toHaveValue("2021-11-07T02:10");
+  expect(rejected.getByLabelText("Description (optional)")).toHaveValue(
+    "Reading",
+  );
+  fireEvent.change(occurrence, { target: { value: "-05:00" } });
+  fireEvent.click(rejected.getByRole("button", { name: "Save Time Entry" }));
+
+  expect(await history.findByText("Time Entry saved.")).toBeVisible();
+  await history.findByText("No Time Entries for this day.");
+  expect(history.getByLabelText("History date")).toHaveValue(older);
+  expect(historyReads).toEqual([undefined, older, older]);
+  expect(writes).toHaveLength(2);
+  expect(writes[1].actionId).not.toEqual(writes[0].actionId);
+  expect(writes[1].start.offset).toBe("-05:00");
 });
 
 test("labels a clipped endpoint whose local date differs from the selected day", async () => {

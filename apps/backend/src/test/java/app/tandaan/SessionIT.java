@@ -1129,6 +1129,65 @@ class SessionIT {
     }
 
     @Test
+    void rejectsAnAddInTheOldZoneWhenTheSavedZoneChangesWhileTheAddWaits() throws Exception {
+        try (var client = HttpClient.newHttpClient();
+             var gate = openDatabaseConnection();
+             var observer = openDatabaseConnection()) {
+            var email = "missed-zone-change@example.com";
+            var account = readyAccount(client, email);
+            var actionId = UUID.randomUUID();
+            var id = accountId(observer, email);
+            updateTracking(observer, "INSERT INTO tracking.account_lock (account_id) VALUES (?)", id);
+            int gatePid = lockTrackingWrite(gate, id,
+                "SELECT pg_backend_pid() FROM tracking.account_lock WHERE account_id = ? FOR UPDATE");
+            var request = addEntry(account, missedEntry(actionId, "Asia/Manila",
+                "2020-01-01T08:10:00", "2020-01-01T08:20:00"));
+            var add = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+            waitForBlockedQuery(observer, gatePid, "SELECT account_id FROM tracking.account_lock%");
+            assertThat(setTimeZone(client, account, "Etc/UTC").statusCode()).isEqualTo(200);
+            gate.commit();
+
+            var rejected = add.get(10, TimeUnit.SECONDS);
+            assertProblem(rejected, 409, "time-zone-changed");
+            assertThat(JSON.readTree(rejected.body()).required("currentTimeZone").asString()).isEqualTo("Etc/UTC");
+            var accepted = trackingJsonResponse(client.send(addEntry(account, missedEntry(actionId, "Etc/UTC",
+                "2020-01-01T08:10:00", "2020-01-01T08:20:00")), HttpResponse.BodyHandlers.ofString()));
+            assertThat(trackingJsonResponse(client.send(request, HttpResponse.BodyHandlers.ofString())))
+                .isEqualTo(accepted);
+        }
+    }
+
+    @Test
+    void serializesStartBehindAddAndStartsAfterTheAcceptedInterval() throws Exception {
+        try (var client = HttpClient.newHttpClient();
+             var gate = openDatabaseConnection();
+             var observer = openDatabaseConnection()) {
+            var email = "missed-before-start@example.com";
+            var account = readyAccount(client, email);
+            var id = accountId(observer, email);
+            updateTracking(observer, "INSERT INTO tracking.account_lock (account_id) VALUES (?)", id);
+            int gatePid = lockTrackingWrite(gate, id,
+                "SELECT pg_backend_pid() FROM tracking.account_lock WHERE account_id = ? FOR UPDATE");
+            var add = client.sendAsync(addEntry(account, missedEntry(UUID.randomUUID(), "Asia/Manila",
+                "2020-01-01T08:10:00", "2020-01-01T08:20:00")), HttpResponse.BodyHandlers.ofString());
+            int addPid = waitForBlockedQuery(observer, gatePid, "SELECT account_id FROM tracking.account_lock%");
+            var start = client.sendAsync(startTimer(account, UUID.randomUUID()), HttpResponse.BodyHandlers.ofString());
+            waitForBlockedQuery(observer, addPid, "SELECT account_id FROM tracking.account_lock%");
+            gate.commit();
+
+            var added = trackingJsonResponse(add.get(10, TimeUnit.SECONDS));
+            var started = trackingJsonResponse(start.get(10, TimeUnit.SECONDS));
+            var entry = trackingJsonResponse(trackingAccess(client, account,
+                "/api/time-entries/" + added.required("timeEntryId").asString()));
+            assertThat(entry.required("endAt").asString()).isEqualTo("2020-01-01T00:20:00Z");
+            assertThat(Instant.parse(started.required("startedAt").asString()))
+                .isAfter(Instant.parse(entry.required("endAt").asString()));
+            assertThat(trackingJsonResponse(trackingAccess(client, account, "/api/timers/current"))
+                .required("runningTimer")).isEqualTo(started);
+        }
+    }
+
+    @Test
     void serializesAddAgainstStopAndChecksTheIntervalAgainstTheCommittedEntry() throws Exception {
         try (var client = HttpClient.newHttpClient();
              var gate = openDatabaseConnection();

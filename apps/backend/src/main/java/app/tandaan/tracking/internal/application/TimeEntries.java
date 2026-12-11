@@ -45,8 +45,7 @@ public class TimeEntries {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public AddReceipt add(UUID actionId, Supplier<ManualEntry> input) {
-        var account = accounts.requireReadyAccount();
-        UUID accountId = account.accountId();
+        UUID accountId = accounts.requireReadyAccount().accountId();
         writes.lockAccount(accountId);
 
         var receipt = entries.findAddReceipt(accountId, actionId);
@@ -55,7 +54,7 @@ public class TimeEntries {
         }
 
         var draft = input.get();
-        var zone = account.timeZone();
+        var zone = accounts.lockSavedTimeZone();
         if (!zone.getId().equals(draft.timeZone())) {
             throw new TimeZoneChanged(zone.getId());
         }

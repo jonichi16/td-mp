@@ -41,6 +41,13 @@ public class Accounts {
             .orElse(null);
     }
 
+    public Optional<String> lockTimeZone(UUID accountId) {
+        return jdbc.sql("SELECT time_zone FROM accounts.account WHERE id = :accountId FOR SHARE")
+            .param("accountId", accountId)
+            .query(String.class)
+            .optional();
+    }
+
     public void updateTimeZone(UUID accountId, String timeZone) {
         jdbc.sql("UPDATE accounts.account SET time_zone = :timeZone WHERE id = :accountId")
             .param("accountId", accountId)

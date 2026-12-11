@@ -51,6 +51,13 @@ type BrowserSession = {
     expectedSession: WriteSession,
     retryMessage: string,
   ) => Promise<string | undefined>;
+  recoverTrackingWriteSession: (
+    expectedSession: WriteSession,
+    problemType: string | undefined,
+    csrfRetryMessage: string,
+  ) => Promise<
+    { kind: "csrf"; message?: string } | { kind: "access" } | undefined
+  >;
   recoverAuthentication: (
     expectedSession: WriteSession,
     problemType: string | undefined,
@@ -191,6 +198,24 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
     return refreshed ? retryMessage : "Couldn’t check your session. Try again.";
   }
 
+  async function recoverTrackingWriteSession(
+    expectedSession: WriteSession,
+    problemType: string | undefined,
+    csrfRetryMessage: string,
+  ) {
+    switch (problemType) {
+      case "/api/problems/csrf-rejected":
+        return {
+          kind: "csrf",
+          message: await recoverCsrf(expectedSession, csrfRetryMessage),
+        } as const;
+      case "/api/problems/authentication-required":
+      case "/api/problems/setup-required":
+        if (isCurrentSession(expectedSession)) await refreshSession();
+        return { kind: "access" } as const;
+    }
+  }
+
   async function recoverAuthentication(
     expectedSession: WriteSession,
     problemType: string | undefined,
@@ -288,6 +313,7 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
         authenticationChanged,
         reconcileTimeZoneUpdate,
         recoverCsrf,
+        recoverTrackingWriteSession,
         recoverAuthentication,
       }}
     >
