@@ -81,6 +81,30 @@ export async function completeVerification(
   return setupRequiredSchema.parse(response.data);
 }
 
+export async function requestPasswordResetEmail(email: string, csrf: string) {
+  const response = await api.post<unknown>(
+    "/auth/password-reset/request",
+    { email },
+    { headers: { "X-CSRF-TOKEN": csrf }, timeout: sessionTimeout },
+  );
+  if (response.status !== 202)
+    throw new Error("The password reset request was not acknowledged.");
+}
+
+export async function completePasswordReset(
+  token: string,
+  password: string,
+  csrf: string,
+) {
+  const response = await api.post<unknown>(
+    "/auth/password-reset/complete",
+    { token, password },
+    { headers: { "X-CSRF-TOKEN": csrf }, timeout: sessionTimeout },
+  );
+  if (response.status !== 204)
+    throw new Error("The password reset was not acknowledged.");
+}
+
 export async function signIn(email: string, password: string, csrf: string) {
   const response = await api.post<unknown>(
     "/auth/sign-in",

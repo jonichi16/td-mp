@@ -14,13 +14,17 @@ const mailboxMessages = z.object({
 });
 const mailboxMessage = z.object({ Text: z.string() });
 
-async function verificationLink(request: APIRequestContext, email: string) {
+async function waitForMail(
+  request: APIRequestContext,
+  email: string,
+  subject: string,
+) {
   if (!inbox)
     throw new Error("The smoke stack must provide the Mailpit inbox URL.");
 
   let messageId: string | undefined;
   const search = new URL("/api/v1/search", inbox);
-  search.searchParams.set("query", `to:"${email}"`);
+  search.searchParams.set("query", `to:"${email}" subject:"${subject}"`);
   await expect
     .poll(async () => {
       const result = await request.get(search.href);
@@ -32,11 +36,14 @@ async function verificationLink(request: APIRequestContext, email: string) {
 
   const message = await request.get(`${inbox}/api/v1/message/${messageId}`);
   expect(message.ok()).toBe(true);
-  const link = mailboxMessage
-    .parse(await message.json())
-    .Text.split(/\r?\n/)
+  return mailboxMessage.parse(await message.json()).Text;
+}
+
+function emailLink(message: string) {
+  const link = message
+    .split(/\r?\n/)
     .find((line) => line.startsWith("https://"));
-  if (!link) throw new Error("The verification email had no HTTPS link.");
+  if (!link) throw new Error("The email had no HTTPS link.");
   return link;
 }
 
@@ -54,7 +61,9 @@ async function startSignup(
       "If this address can receive a verification link, we’ll send one.",
     ),
   ).toBeVisible();
-  return verificationLink(request, email);
+  return emailLink(
+    await waitForMail(request, email, "Verify your Tandaan email address"),
+  );
 }
 
 async function createAccount(
@@ -228,6 +237,132 @@ test("signs back in and resumes unfinished setup", async ({
     await device.close();
   }
 });
+
+for (const loseResponse of [false, true]) {
+  test(`recovers through the verified inbox ${loseResponse ? "after losing the response" : "and confirms the reset"}`, async ({
+    page,
+    request,
+    context,
+    browser,
+  }) => {
+    const email = `recover-browser-${loseResponse}@example.com`;
+    const password = "Watch the lanterns float across the lake";
+    const newPassword = "Watch the morning mist lift from the reeds";
+    await createAccount(page, request, email, password);
+
+    const postgres = process.env.TANDAAN_SMOKE_POSTGRES_CONTAINER;
+    if (!postgres)
+      throw new Error("The recovery test needs the smoke database.");
+    // Age the signup request past the shared cooldown in the disposable database.
+    const addressDigest = createHash("sha256").update(email).digest("hex");
+    const aged = execFileSync(
+      "docker",
+      [
+        "exec",
+        postgres,
+        "psql",
+        "--no-psqlrc",
+        "--username",
+        "tandaan",
+        "--dbname",
+        "tandaan",
+        "--command",
+        `UPDATE accounts.email_request
+         SET requested_at = clock_timestamp() - interval '1 minute'
+         WHERE scope = 1 AND subject = decode('${addressDigest}', 'hex')`,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(aged.trim()).toBe("UPDATE 1");
+
+    const recoverer = await browser.newContext();
+    try {
+      const recovery = await recoverer.newPage();
+      await recovery.goto("/");
+      await recovery
+        .getByRole("link", { name: "Sign in", exact: true })
+        .click();
+      await recovery.getByRole("link", { name: "Forgot password?" }).click();
+      await recovery.getByLabel("Email address").fill(email.toUpperCase());
+      await recovery.getByRole("button", { name: "Send reset link" }).click();
+      await expect(
+        recovery.getByText(
+          "If this address has a verified Account, we’ll send a reset link.",
+        ),
+      ).toBeVisible();
+      const link = emailLink(
+        await waitForMail(request, email, "Reset your Tandaan password"),
+      );
+      expect(new URL(link).pathname).toBe("/reset-password");
+      expect(new URL(link).search).toBe("");
+      expect(new URL(link).hash.length).toBe(44);
+
+      const opened = await recovery.goto(link);
+      expect(opened?.headers()["referrer-policy"]).toBe("no-referrer");
+      await expect(recovery).toHaveURL(/\/reset-password$/);
+      await recovery.goto(link);
+      await expect(recovery).toHaveURL(/\/reset-password$/);
+
+      const resettingTab = await context.newPage();
+      const otherTab = await context.newPage();
+      await otherTab.goto("/");
+      await expect(otherTab.getByText(email, { exact: true })).toBeVisible();
+      await resettingTab.goto(link);
+      if (loseResponse) {
+        await resettingTab.route(
+          "**/api/auth/password-reset/complete",
+          async (route) => {
+            const response = await route.fetch();
+            expect(response.status()).toBe(204);
+            await route.abort();
+          },
+        );
+      }
+      const passwordInput = resettingTab.getByLabel("New password", {
+        exact: true,
+      });
+      await expect(passwordInput).toHaveAttribute(
+        "autocomplete",
+        "new-password",
+      );
+      await passwordInput.fill(newPassword);
+      const session = resettingTab.waitForResponse("**/api/session");
+      await resettingTab
+        .getByRole("button", { name: "Reset password" })
+        .click();
+      expect(await (await session).json()).toEqual({ state: "signedOut" });
+      await expect(
+        resettingTab.getByText(
+          loseResponse
+            ? "Try signing in with the password you just chose."
+            : "Password reset. Sign in with your new password.",
+        ),
+      ).toBeVisible();
+      await expect(
+        resettingTab.getByRole("link", { name: "Request a fresh link" }),
+      ).toHaveAttribute("href", "/forgot-password");
+      await expect(otherTab.getByText("You’re signed out.")).toBeVisible();
+      await expect(page.getByText("You’re signed out.")).toBeVisible();
+      expect(
+        await waitForMail(request, email, "Your Tandaan password was reset"),
+      ).toContain("Your Tandaan password was reset.");
+
+      await resettingTab
+        .getByRole("link", { name: "Sign in", exact: true })
+        .click();
+      await resettingTab.getByLabel("Email address").fill(email);
+      await resettingTab
+        .getByLabel("Password", { exact: true })
+        .fill(newPassword);
+      await resettingTab.getByRole("button", { name: "Sign in" }).click();
+      await expect(
+        resettingTab.getByText(email, { exact: true }),
+      ).toBeVisible();
+    } finally {
+      await recoverer.close();
+    }
+  });
+}
 
 test("discards the previous Account’s pending action on a switch", async ({
   page,

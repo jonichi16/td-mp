@@ -63,6 +63,7 @@ class SessionIT {
         properties.add("spring.mail.port", () -> mailpit.getMappedPort(1025));
         properties.add("tandaan.public-origin", () -> "https://localhost:8443");
         properties.add("tandaan.accounts.email-ip-max-requests", () -> 10);
+        properties.add("tandaan.accounts.password-reset-ip-max-requests", () -> 7);
         properties.add("tandaan.accounts.sign-in-ip-max-requests", () -> 8);
         properties.add("tandaan.accounts.sign-in-ip-window", () -> "2m");
         properties.add("tandaan.accounts.sign-in-max-failures", () -> 2);
@@ -93,6 +94,161 @@ class SessionIT {
             assertSetup(readSession(client, cookie), email);
             assertProblem(signIn(client, new Browser(cookie, anonymous.csrf()), email,
                 "This paper plane has a blue wing"), 403, "csrf-rejected");
+        }
+    }
+
+    @Test
+    void sendsResetLinksOnlyToTheSavedVerifiedAddressWithANeutralResponse() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            String email = "Reset.Inbox+Test@example.com";
+            var session = signUp(client, email);
+            CLOCK.advance(Duration.ofMinutes(1));
+
+            String unknown = "Reset.Inbox@example.com";
+            var absent = requestReset(client, session, unknown);
+            var verified = requestReset(client, session, email.toLowerCase(Locale.ROOT));
+            assertSameNeutralResponse(absent, verified);
+            waitForLink(client, email, 2, "/reset-password#");
+            assertThat(messages(client, unknown)).isEmpty();
+            assertSetup(readSession(client, session.cookie()), email);
+        }
+    }
+
+    @Test
+    void replacesCredentialsAndRevokesEveryTargetSessionWhilePreservingAnotherAccount() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            String email = "recover-password@example.com";
+            String oldPassword = "This paper plane has a blue wing";
+            String newPassword = "A new passphrase for the hillside";
+            var target = signUp(client, email);
+            var separate = signIn(client, csrf(client, null), email, oldPassword);
+            assertSetup(separate, email);
+            var other = signUp(client, "other-recovery-browser@example.com");
+            CLOCK.advance(Duration.ofMinutes(1));
+            assertThat(requestReset(client, target, email).statusCode()).isEqualTo(202);
+            String token = token(waitForLink(client, email, 2, "/reset-password#"));
+            CLOCK.advance(Duration.ofMinutes(1));
+            assertThat(requestReset(client, other, email).statusCode()).isEqualTo(202);
+            String outstanding = token(waitForLink(client, email, 3, "/reset-password#"));
+
+            assertProblem(redeemReset(client, other, token, "short"), 422, "validation-failed");
+            assertSetup(readSession(client, target.cookie()), email);
+            var completed = redeemReset(client, other, token, newPassword);
+            assertThat(completed.statusCode()).isEqualTo(204);
+            assertThat(completed.body()).isEmpty();
+            assertThat(completed.headers().firstValue("Cache-Control")).contains("no-store");
+            assertThat(completed.headers().firstValue("Set-Cookie")).isEmpty();
+            assertSignedOut(client, target.cookie());
+            assertSignedOut(client, sessionCookie(separate));
+            assertSetup(readSession(client, other.cookie()), "other-recovery-browser@example.com");
+            assertProblem(redeemReset(client, other, token, newPassword), 422, "invalid-link");
+            assertProblem(redeemReset(client, other, outstanding, newPassword), 422, "invalid-link");
+
+            var anonymous = csrf(client, null);
+            assertProblem(signIn(client, anonymous, email, oldPassword), 401, "invalid-credentials");
+            assertSetup(signIn(client, anonymous, email, newPassword), email);
+            await().atMost(Duration.ofSeconds(8)).untilAsserted(() ->
+                assertThat(messages(client, email)).hasSize(4).anySatisfy(message ->
+                    assertThat(message.path("Subject").asString()).isEqualTo("Your Tandaan password was reset")));
+        }
+    }
+
+    @Test
+    void ineligibleRequestsLeaveTheAddressAllowanceAvailableForLinkDelivery() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            String email = "email-allowance-delivery@example.com";
+            var anonymous = csrf(client, null);
+            assertThat(requestReset(client, anonymous, email).statusCode()).isEqualTo(202);
+            assertThat(requestEmail(client, anonymous, email).statusCode()).isEqualTo(202);
+            String verification = token(waitForLink(client, email, 1));
+            assertSetup(complete(client, anonymous, verification, "This paper plane has a blue wing"), email);
+
+            CLOCK.advance(Duration.ofMinutes(1));
+            var browser = csrf(client, null);
+            assertThat(requestEmail(client, browser, email).statusCode()).isEqualTo(202);
+            assertThat(requestReset(client, browser, email).statusCode()).isEqualTo(202);
+            waitForLink(client, email, 2, "/reset-password#");
+        }
+    }
+
+    @Test
+    void sharesTheAddressAllowanceWithVerificationAndLimitsResetIpTrafficSeparately() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            String email = "shared-email-budget@example.com";
+            var browser = signUp(client, email);
+            var cooldown = requestReset(client, browser, email.toUpperCase(Locale.ROOT));
+            assertThat(cooldown.statusCode()).isEqualTo(202);
+            for (int count = 2; count <= 5; count++) {
+                CLOCK.advance(Duration.ofMinutes(1));
+                assertSameNeutralResponse(cooldown, requestReset(client, browser, email));
+                waitForLink(client, email, count, "/reset-password#");
+            }
+            CLOCK.advance(Duration.ofMinutes(1));
+            assertSameNeutralResponse(cooldown, requestReset(client, browser, email));
+            assertSameNeutralResponse(cooldown, requestReset(client, browser, "other-reset-budget@example.com"));
+            assertProblem(requestReset(client, browser, email), 429, "rate-limited");
+            assertThat(requestEmail(client, browser, "separate-verification-allowance@example.com").statusCode())
+                .isEqualTo(202);
+            assertThat(messages(client, email)).hasSize(5);
+
+            CLOCK.advance(Duration.ofMinutes(55));
+            assertSameNeutralResponse(cooldown, requestReset(client, browser, email));
+            waitForLink(client, email, 6, "/reset-password#");
+        }
+    }
+
+    @Test
+    void reissuesAResetLinkAfterThirtyMinutesAndAppliesTheSignupPasswordPolicy() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            String email = "expired-reset@example.com";
+            var target = signUp(client, email);
+            var anonymous = csrf(client, null);
+            CLOCK.advance(Duration.ofMinutes(1));
+            assertThat(requestReset(client, anonymous, email).statusCode()).isEqualTo(202);
+            String expired = token(waitForLink(client, email, 2, "/reset-password#"));
+
+            CLOCK.advance(Duration.ofMinutes(30));
+            String password = "A separate passphrase for a cloud";
+            assertProblem(redeemReset(client, anonymous, expired, password), 422, "invalid-link");
+            assertSetup(readSession(client, target.cookie()), email);
+            assertThat(requestReset(client, anonymous, email).statusCode()).isEqualTo(202);
+            String fresh = token(waitForLink(client, email, 3, "/reset-password#"));
+            String blocked = "passwordpassword";
+            var invalid = redeemReset(client, anonymous, fresh, blocked);
+            assertProblem(invalid, 422, "validation-failed");
+            assertThat(JSON.readTree(invalid.body()).path("errors").path(0).path("code").asString())
+                .isEqualTo("password-blocked");
+            assertProblem(redeemReset(client, anonymous, fresh, "🛰".repeat(129)), 422, "validation-failed");
+            assertThat(redeemReset(client, anonymous, fresh, "🛰".repeat(128)).statusCode()).isEqualTo(204);
+            assertSignedOut(client, anonymous.cookie());
+            assertSignedOut(client, target.cookie());
+            assertSetup(signIn(client, anonymous, email, "🛰".repeat(128)), email);
+        }
+    }
+
+    @Test
+    void anOldPasswordCannotLeaveAnActiveSessionWhenSignInAndResetOverlap() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            String email = "racing-password-reset@example.com";
+            var target = signUp(client, email);
+            var signingIn = csrf(client, null);
+            CLOCK.advance(Duration.ofMinutes(1));
+            assertThat(requestReset(client, target, email).statusCode()).isEqualTo(202);
+            String token = token(waitForLink(client, email, 2, "/reset-password#"));
+            String newPassword = "A new passphrase for the hillside";
+
+            var signIn = client.sendAsync(post("/api/auth/sign-in", signingIn, Map.of(
+                "email", email, "password", "This paper plane has a blue wing")), HttpResponse.BodyHandlers.ofString());
+            var reset = client.sendAsync(resetCompletion(target, token, newPassword), HttpResponse.BodyHandlers.ofString());
+            assertThat(reset.get(10, TimeUnit.SECONDS).statusCode()).isEqualTo(204);
+            var result = signIn.get(10, TimeUnit.SECONDS);
+            if (result.statusCode() == 200) {
+                assertSignedOut(client, sessionCookie(result));
+            } else {
+                assertProblem(result, 401, "invalid-credentials");
+            }
+            assertSignedOut(client, target.cookie());
+            assertSetup(signIn(client, csrf(client, null), email, newPassword), email);
         }
     }
 
@@ -450,6 +606,19 @@ class SessionIT {
             HttpResponse.BodyHandlers.ofString());
     }
 
+    private HttpResponse<String> requestReset(HttpClient client, Browser browser, String email) throws Exception {
+        return client.send(post("/api/auth/password-reset/request", browser, Map.of("email", email)),
+            HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpRequest resetCompletion(Browser browser, String token, String password) {
+        return post("/api/auth/password-reset/complete", browser, Map.of("token", token, "password", password));
+    }
+
+    private HttpResponse<String> redeemReset(HttpClient client, Browser browser, String token, String password) throws Exception {
+        return client.send(resetCompletion(browser, token, password), HttpResponse.BodyHandlers.ofString());
+    }
+
     private HttpResponse<String> signIn(HttpClient client, Browser browser, String email, String password) throws Exception {
         return client.send(post("/api/auth/sign-in", browser, Map.of("email", email, "password", password)),
             HttpResponse.BodyHandlers.ofString());
@@ -533,13 +702,17 @@ class SessionIT {
     }
 
     private static String waitForLink(HttpClient client, String email, int messageCount) throws Exception {
+        return waitForLink(client, email, messageCount, "/verify-email#");
+    }
+
+    private static String waitForLink(HttpClient client, String email, int messageCount, String path) throws Exception {
         await().atMost(Duration.ofSeconds(8)).untilAsserted(() ->
             assertThat(messages(client, email)).hasSize(messageCount));
         var message = messages(client, email).getFirst();
         var body = mailpit(client, "/api/v1/message/" + message.path("ID").asString());
         assertThat(body.path("To").get(0).path("Address").asString()).isEqualTo(email);
         return body.path("Text").asString().lines()
-            .filter(line -> line.startsWith("https://localhost:8443/verify-email#"))
+            .filter(line -> line.startsWith("https://localhost:8443" + path))
             .findFirst().orElseThrow();
     }
 

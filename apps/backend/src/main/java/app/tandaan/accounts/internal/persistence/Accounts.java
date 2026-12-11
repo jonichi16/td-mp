@@ -48,5 +48,13 @@ public class Accounts {
             .update();
     }
 
+    public void replacePassword(UUID accountId, String passwordHash) {
+        // This write lock conflicts with the shared credential lock sign-in holds until session creation commits.
+        jdbc.sql("UPDATE accounts.account SET password_hash = :passwordHash WHERE id = :accountId")
+            .param("accountId", accountId)
+            .param("passwordHash", passwordHash)
+            .update();
+    }
+
     public record Credentials(UUID id, String email, String passwordHash, String timeZone) {}
 }

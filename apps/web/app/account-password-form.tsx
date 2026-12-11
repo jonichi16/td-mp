@@ -4,20 +4,30 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { z } from "zod";
-import { Button } from "../../components/ui/button";
-import { Input } from "../../components/ui/input";
-import { completeVerification, readProblem } from "../../lib/session";
-import { useBrowserSession } from "../session-boundary";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import {
+  completePasswordReset,
+  completeVerification,
+  readProblem,
+} from "../lib/session";
+import { useBrowserSession } from "./session-boundary";
 
-const verificationToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const linkToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const passwordSchema = z.string().refine((password) => {
   const length = Array.from(password).length;
   return length >= 15 && length <= 128;
 });
 
-type VerificationLink = { revision: number; token: string | null };
+type AccountLink = { revision: number; token: string | null };
 
-export function PasswordForm() {
+export function AccountPasswordForm({
+  purpose,
+}: {
+  purpose: "verification" | "reset";
+}) {
+  const reset = purpose === "reset";
+  const linkName = reset ? "reset link" : "verification link";
   const router = useRouter();
   const {
     session,
@@ -29,10 +39,10 @@ export function PasswordForm() {
   } = useBrowserSession();
   const revision = useRef(0);
   const mounted = useRef(false);
-  const [link, setLink] = useState<VerificationLink>();
+  const [link, setLink] = useState<AccountLink>();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
-  const [recovering, setRecovering] = useState(false);
+  const [outcome, setOutcome] = useState<"confirmed" | "uncertain">();
 
   useEffect(() => {
     mounted.current = true;
@@ -41,7 +51,7 @@ export function PasswordForm() {
       const { hash, pathname, search } = window.location;
       if (!hash && revision.current && !clearOnBack) return;
 
-      const parsed = verificationToken.safeParse(hash.slice(1));
+      const parsed = linkToken.safeParse(hash.slice(1));
       if (hash) {
         window.history.replaceState(
           window.history.state,
@@ -56,7 +66,7 @@ export function PasswordForm() {
       });
       setError("");
       setPending(false);
-      setRecovering(false);
+      setOutcome(undefined);
     }
 
     const fragmentChanged = () => readFragment();
@@ -78,6 +88,7 @@ export function PasswordForm() {
   async function choosePassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!link?.token) return;
+    const submittedLink = link;
 
     const isCurrent = () =>
       mounted.current &&
@@ -93,19 +104,36 @@ export function PasswordForm() {
 
     setError("");
     setPending(true);
+    function reportUncertainOutcome() {
+      authenticationChanged();
+      if (isCurrent()) {
+        setLink({ ...submittedLink, token: null });
+        setOutcome("uncertain");
+      }
+    }
+
     try {
       const csrf = await getCsrfToken();
       if (!isCurrent()) return;
 
       try {
-        await completeVerification(link.token, password.data, csrf);
+        if (reset) {
+          await completePasswordReset(link.token, password.data, csrf);
+        } else {
+          await completeVerification(link.token, password.data, csrf);
+        }
         authenticationChanged();
-        if (isCurrent()) router.replace("/");
+        if (!isCurrent()) return;
+        if (reset) {
+          setLink({ ...link, token: null });
+          setOutcome("confirmed");
+        } else {
+          router.replace("/");
+        }
       } catch (failure) {
         const problem = readProblem(failure);
-        if (!problem) {
-          authenticationChanged();
-          if (isCurrent()) setRecovering(true);
+        if (!problem || problem.status >= 500) {
+          reportUncertainOutcome();
           return;
         }
         if (!isCurrent()) return;
@@ -120,22 +148,23 @@ export function PasswordForm() {
           case "/api/problems/invalid-link":
           case "/api/problems/account-already-exists":
             setLink({ ...link, token: null });
-            setError(problem.detail ?? "This verification link is unusable.");
+            setError(problem.detail ?? `This ${linkName} is unusable.`);
             break;
           case "/api/problems/csrf-rejected": {
             const refreshed = await refreshCsrf();
             if (isCurrent()) {
               setError(
                 refreshed
-                  ? "Your session was refreshed. Try creating your Account again."
+                  ? reset
+                    ? "Your session was refreshed. Try resetting your password again."
+                    : "Your session was refreshed. Try creating your Account again."
                   : "Couldn’t refresh your session. Try again.",
               );
             }
             break;
           }
           default:
-            authenticationChanged();
-            if (isCurrent()) setRecovering(true);
+            reportUncertainOutcome();
         }
       }
     } catch {
@@ -145,17 +174,29 @@ export function PasswordForm() {
     }
   }
 
-  if (!link) return <p role="status">Opening verification link…</p>;
+  if (!link) return <p role="status">Opening {linkName}…</p>;
+  const signedOut = status === "available" && session?.state === "signedOut";
 
   return (
     <>
-      {!link.token && !error && <p>This verification link is unusable.</p>}
+      {!link.token && !error && !outcome && <p>This {linkName} is unusable.</p>}
       {error && <p role="alert">{error}</p>}
-      {recovering && (
+      {outcome && (
         <section className="space-y-3">
-          <p role="status">
-            Couldn’t confirm whether your Account was created.
-          </p>
+          {outcome === "uncertain" && (
+            <p role="status">
+              {reset
+                ? "Couldn’t confirm whether your password was reset."
+                : "Couldn’t confirm whether your Account was created."}
+            </p>
+          )}
+          {outcome === "confirmed" && (
+            <p role="status">
+              {signedOut
+                ? "Password reset. Sign in with your new password."
+                : "Password reset."}
+            </p>
+          )}
           {status === "checking" && <p role="status">Checking your session…</p>}
           {status === "unavailable" && (
             <>
@@ -163,10 +204,11 @@ export function PasswordForm() {
               <Button onClick={refreshSession}>Check session again</Button>
             </>
           )}
-          {status === "available" && session?.state === "signedOut" && (
+          {outcome === "uncertain" && signedOut && (
             <p>
-              If your Account was created, try signing in with the password you
-              just chose.
+              {reset
+                ? "Try signing in with the password you just chose."
+                : "If your Account was created, try signing in with the password you just chose."}
             </p>
           )}
           {status === "available" &&
@@ -183,14 +225,14 @@ export function PasswordForm() {
             )}
         </section>
       )}
-      {link.token && !recovering && (
+      {link.token && (
         <form
           className="space-y-3"
           key={link.revision}
           onSubmit={choosePassword}
         >
           <label className="block font-medium" htmlFor="account-password">
-            Password
+            {reset ? "New password" : "Password"}
           </label>
           <Input
             aria-describedby="password-length"
@@ -202,16 +244,30 @@ export function PasswordForm() {
           />
           <p id="password-length">Use 15 to 128 characters.</p>
           <Button disabled={pending} type="submit">
-            {pending ? "Checking…" : "Create Account"}
+            {pending
+              ? "Checking…"
+              : reset
+                ? "Reset password"
+                : "Create Account"}
           </Button>
         </form>
       )}
-      <Link className="block underline" href="/signup">
+      <Link
+        className="block underline"
+        href={reset ? "/forgot-password" : "/signup"}
+      >
         Request a fresh link
       </Link>
-      <Link className="block underline" href="/sign-in">
-        Sign in
-      </Link>
+      {(!reset || !outcome || signedOut) && (
+        <Link className="block underline" href="/sign-in">
+          Sign in
+        </Link>
+      )}
+      {!reset && (
+        <Link className="block underline" href="/forgot-password">
+          Forgot password?
+        </Link>
+      )}
     </>
   );
 }

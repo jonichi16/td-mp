@@ -1,5 +1,6 @@
 package app.tandaan.accounts.internal.web;
 
+import app.tandaan.accounts.internal.application.AccountPasswords;
 import java.net.URI;
 import java.util.List;
 import org.springframework.http.HttpStatus;
@@ -16,6 +17,13 @@ final class AccountProblems {
         var problem = problem(HttpStatus.UNPROCESSABLE_CONTENT, "validation-failed", "Check the submitted fields.");
         problem.setProperty("errors", List.of(new FieldError(pointer, code, detail)));
         return problem;
+    }
+
+    static ProblemDetail invalidPassword(AccountPasswords.Rejection rejection) {
+        return switch (rejection) {
+            case LENGTH -> validation("/password", "password-length", "Use 15 to 128 characters.");
+            case BLOCKED -> validation("/password", "password-blocked", "Choose a password that is harder to guess.");
+        };
     }
 
     static ProblemDetail problem(HttpStatus status, String type, String detail) {

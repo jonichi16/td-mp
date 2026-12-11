@@ -48,10 +48,7 @@ class VerificationController {
 
     @ExceptionHandler(Verification.InvalidPassword.class)
     ProblemDetail invalidPassword(Verification.InvalidPassword failure) {
-        return switch (failure.rejection()) {
-            case LENGTH -> AccountProblems.validation("/password", "password-length", "Use 15 to 128 characters.");
-            case BLOCKED -> AccountProblems.validation("/password", "password-blocked", "Choose a password that is harder to guess.");
-        };
+        return AccountProblems.invalidPassword(failure.rejection());
     }
 
     @ExceptionHandler(Verification.InvalidLink.class)

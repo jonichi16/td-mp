@@ -15,17 +15,17 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Component
-class VerificationMail {
-    private static final Logger log = LoggerFactory.getLogger(VerificationMail.class);
+class AccountMail {
+    private static final Logger log = LoggerFactory.getLogger(AccountMail.class);
 
     private final JavaMailSender sender;
     private final Executor executor;
     private final URI origin;
     private final String from;
 
-    VerificationMail(JavaMailSender sender, @Qualifier("accountMailExecutor") Executor executor,
-                     @Value("${tandaan.public-origin}") URI origin,
-                     @Value("${tandaan.accounts.mail-from}") String from) {
+    AccountMail(JavaMailSender sender, @Qualifier("accountMailExecutor") Executor executor,
+                @Value("${tandaan.public-origin}") URI origin,
+                @Value("${tandaan.accounts.mail-from}") String from) {
         if (!"https".equals(origin.getScheme()) || origin.getHost() == null || origin.getUserInfo() != null
                 || origin.getQuery() != null || origin.getFragment() != null
                 || (!origin.getPath().isEmpty() && !"/".equals(origin.getPath()))) {
@@ -37,35 +37,57 @@ class VerificationMail {
         this.from = from;
     }
 
-    void sendAfterCommit(EmailAddress email, String token) {
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                try {
-                    executor.execute(() -> send(email, token));
-                } catch (RejectedExecutionException exception) {
-                    log.warn("Could not queue account verification email");
-                }
-            }
-        });
-    }
-
-    private void send(EmailAddress email, String token) {
-        var message = new SimpleMailMessage();
-        message.setTo(email.value());
-        message.setFrom(from);
-        message.setSubject("Verify your Tandaan email address");
-        message.setText("""
+    void verificationLink(EmailAddress email, String token) {
+        sendAfterCommit(email, "Verify your Tandaan email address", """
             Open this link to choose a password and create your Tandaan Account.
 
             %s
 
             The link expires in 24 hours. If you did not request it, you can ignore this email.
             """.formatted(origin.resolve("/verify-email#" + token)));
+    }
+
+    void passwordResetLink(EmailAddress email, String token) {
+        sendAfterCommit(email, "Reset your Tandaan password", """
+            Open this link to reset your Tandaan password.
+
+            %s
+
+            The link expires in 30 minutes. If you did not request it, you can ignore this email.
+            """.formatted(origin.resolve("/reset-password#" + token)));
+    }
+
+    void passwordResetConfirmation(EmailAddress email) {
+        sendAfterCommit(email, "Your Tandaan password was reset", """
+            Your Tandaan password was reset. Sign in again with your new password.
+
+            If you did not make this change, request a new reset link through Tandaan.
+            """);
+    }
+
+    private void sendAfterCommit(EmailAddress email, String subject, String body) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    executor.execute(() -> send(email, subject, body));
+                } catch (RejectedExecutionException exception) {
+                    log.warn("Could not queue account email");
+                }
+            }
+        });
+    }
+
+    private void send(EmailAddress email, String subject, String body) {
+        var message = new SimpleMailMessage();
+        message.setTo(email.value());
+        message.setFrom(from);
+        message.setSubject(subject);
+        message.setText(body);
         try {
             sender.send(message);
         } catch (MailException exception) {
-            log.warn("Could not deliver account verification email");
+            log.warn("Could not deliver account email");
         }
     }
 }

@@ -76,6 +76,12 @@ public class BrowserSessions {
             .update() == 1;
     }
 
+    public void deleteForAccount(UUID accountId) {
+        jdbc.sql("DELETE FROM accounts.browser_session WHERE account_id = :accountId")
+            .param("accountId", accountId)
+            .update();
+    }
+
     public void purgeExpired(Instant now) {
         jdbc.sql("DELETE FROM accounts.browser_session WHERE idle_until <= :now")
             .param("now", utc(now))

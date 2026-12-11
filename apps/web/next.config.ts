@@ -2,12 +2,10 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   async headers() {
-    return [
-      {
-        source: "/verify-email",
-        headers: [{ key: "Referrer-Policy", value: "no-referrer" }],
-      },
-    ];
+    return ["/verify-email", "/reset-password"].map((source) => ({
+      source,
+      headers: [{ key: "Referrer-Policy", value: "no-referrer" }],
+    }));
   },
   cacheComponents: true,
   partialPrefetching: true,

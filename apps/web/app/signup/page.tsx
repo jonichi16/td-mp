@@ -1,4 +1,4 @@
-import { SignupForm } from "../signup-form";
+import { SignupForm } from "../account-link-request-form";
 
 export default function Signup() {
   return (

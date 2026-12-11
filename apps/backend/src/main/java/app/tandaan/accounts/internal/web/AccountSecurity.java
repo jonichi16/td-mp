@@ -50,7 +50,8 @@ class AccountSecurity {
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.GET, "/api/session", "/api/csrf").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/sign-in", "/api/auth/verification/request",
-                    "/api/auth/verification/complete").permitAll()
+                    "/api/auth/verification/complete", "/api/auth/password-reset/request",
+                    "/api/auth/password-reset/complete").permitAll()
                 .anyRequest().authenticated());
         return http.build();
     }

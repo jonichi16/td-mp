@@ -14,12 +14,12 @@ public class Verification {
     private final Clock clock;
     private final EmailRequestLimits limits;
     private final VerificationLinks links;
-    private final VerificationMail mail;
+    private final AccountMail mail;
     private final Accounts accounts;
     private final AccountPasswords passwords;
     private final BrowserSessions sessions;
 
-    Verification(Clock clock, EmailRequestLimits limits, VerificationLinks links, VerificationMail mail,
+    Verification(Clock clock, EmailRequestLimits limits, VerificationLinks links, AccountMail mail,
                  Accounts accounts, AccountPasswords passwords, BrowserSessions sessions) {
         this.clock = clock;
         this.limits = limits;
@@ -32,16 +32,17 @@ public class Verification {
 
     @Transactional
     public boolean requestLink(EmailAddress email, String clientIp) {
-        var now = clock.instant();
-        if (!limits.allowVerificationIp(clientIp, now)) {
+        if (!limits.allowVerificationIp(clientIp, clock.instant())) {
             return false;
         }
         String key = email.key();
         limits.lockAddress(key);
-        if (limits.reserveAddress(key, clock.instant())) {
+        var now = clock.instant();
+        if (limits.canSendToAddress(key, now)) {
             String token = Secrets.randomToken();
-            if (links.issue(email, token, clock.instant().plus(Duration.ofHours(24)))) {
-                mail.sendAfterCommit(email, token);
+            if (links.issue(email, token, now.plus(Duration.ofHours(24)))) {
+                limits.recordAddressEmail(key, now);
+                mail.verificationLink(email, token);
             }
         }
         return true;

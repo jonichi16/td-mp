@@ -4,9 +4,9 @@ import Link from "next/link";
 import { useState } from "react";
 import { Button } from "../components/ui/button";
 import { readProblem, type Session, signOut } from "../lib/session";
+import { SignupForm } from "./account-link-request-form";
 import { useBrowserSession } from "./session-boundary";
 import { SessionCheck } from "./session-check";
-import { SignupForm } from "./signup-form";
 import { TimeZoneForm } from "./time-zone-form";
 
 export function SessionView() {
