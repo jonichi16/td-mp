@@ -901,3 +901,81 @@ test("replays uncertain Timer actions and keeps the save confirmation if refresh
   await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
   await expect(page.getByText("Time Entry saved.")).toBeVisible();
 });
+
+test("browses History beside the Timer and retries a failed refresh after Stop", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await createAccount(
+    page,
+    request,
+    "history-browser@example.com",
+    "Find a blue shell under the dock",
+  );
+  await page.getByLabel("Time zone", { exact: true }).fill("Asia/Manila");
+  const historyPath = (url: URL) => url.pathname === "/api/history";
+  const opened = page.waitForResponse((response) =>
+    historyPath(new URL(response.url())),
+  );
+  await page.getByRole("button", { name: "Save time zone" }).click();
+  const { through: today } = z
+    .object({ through: z.iso.date() })
+    .parse(await (await opened).json());
+
+  const timer = page.getByRole("region", { name: "Timer" });
+  const history = page.getByRole("region", { name: "History" });
+  const date = history.getByLabel("History date");
+  await expect(date).toHaveValue(today);
+  await expect(history.getByText("00:00:00")).toBeVisible();
+  await expect(
+    history.getByText("No Time Entries for this day."),
+  ).toBeVisible();
+  const narrowTimer = await timer.boundingBox();
+  const narrowHistory = await history.boundingBox();
+  expect(narrowTimer).not.toBeNull();
+  expect(narrowHistory).not.toBeNull();
+  expect(narrowHistory?.y ?? 0).toBeGreaterThan(
+    (narrowTimer?.y ?? 0) + (narrowTimer?.height ?? 0),
+  );
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const wideTimer = await timer.boundingBox();
+  const wideHistory = await history.boundingBox();
+  expect(wideTimer?.y).toBe(wideHistory?.y);
+  expect(wideHistory?.x ?? 0).toBeGreaterThan(
+    (wideTimer?.x ?? 0) + (wideTimer?.width ?? 0),
+  );
+
+  const older = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return historyPath(url) && url.searchParams.get("through") === "2000-01-07";
+  });
+  await date.fill("2000-01-07");
+  expect((await older).status()).toBe(200);
+  await expect(
+    history.getByText("No Time Entries for this day."),
+  ).toBeVisible();
+  await history.getByRole("button", { name: "Previous day" }).click();
+  await expect(date).toHaveValue("2000-01-06");
+  await history.getByRole("button", { name: "Next day" }).click();
+  await expect(date).toHaveValue("2000-01-07");
+
+  await timer.getByRole("button", { name: "Start", exact: true }).click();
+  const stop = timer.getByRole("button", { name: "Stop", exact: true });
+  await expect(stop).toBeEnabled();
+  await expect(history.getByText("00:00:00")).toBeVisible();
+  await page.route(historyPath, (route) => route.abort(), { times: 1 });
+  await stop.click();
+
+  const confirmation = timer.getByText("Time Entry saved.");
+  await expect(confirmation).toBeVisible();
+  await expect(date).toHaveValue(today);
+  await expect(history.getByRole("alert")).toHaveText("Couldn’t load history.");
+  const retry = history.getByRole("button", { name: "Retry refresh" });
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  await expect(history.getByRole("heading", { name: "History" })).toBeFocused();
+  await expect(history.getByRole("listitem")).toHaveCount(1);
+  await expect(confirmation).toBeVisible();
+});

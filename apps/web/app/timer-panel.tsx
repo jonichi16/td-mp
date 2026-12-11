@@ -110,7 +110,15 @@ export function TimerPanel({
           await stopTimer(action.timerId, token, signal);
         }
         if (signal.aborted) return;
-        store.setState({ timerSubmission: undefined });
+        if (action.kind === "Stop") {
+          store.setState(({ historyRevision }) => ({
+            timerSubmission: undefined,
+            historyDate: undefined,
+            historyRevision: historyRevision + 1,
+          }));
+        } else {
+          store.setState({ timerSubmission: undefined });
+        }
         setFeedback({
           role: "status",
           message:

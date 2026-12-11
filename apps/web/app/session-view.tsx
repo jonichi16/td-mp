@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Button } from "../components/ui/button";
 import { readProblem, type Session, signOut } from "../lib/session";
 import { SignupForm } from "./account-link-request-form";
+import { HistoryPanel } from "./history-panel";
 import { useBrowserSession } from "./session-boundary";
 import { SessionCheck } from "./session-check";
 import { TimeZoneForm } from "./time-zone-form";
@@ -109,7 +110,18 @@ function TrackingScreen({
   return (
     <>
       <p>{timeZone}</p>
-      <TimerPanel signal={signal} store={store} />
+      <div
+        className="grid items-start gap-4 lg:grid-cols-[minmax(0,19rem)_minmax(0,1fr)]"
+        data-layout="tracking"
+      >
+        <TimerPanel signal={signal} store={store} />
+        <HistoryPanel
+          key={timeZone}
+          signal={signal}
+          store={store}
+          timeZone={timeZone}
+        />
+      </div>
     </>
   );
 }

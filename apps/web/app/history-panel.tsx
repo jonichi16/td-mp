@@ -1,0 +1,267 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { useStore } from "zustand";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { ApiProblemError } from "../lib/api";
+import { type HistoryDay, type HistoryPage, readHistory } from "../lib/history";
+import { useBrowserSession } from "./session-boundary";
+import type { TrackingStore } from "./tracking-store";
+
+export function HistoryPanel({
+  signal,
+  store,
+  timeZone,
+}: {
+  signal: AbortSignal;
+  store: TrackingStore;
+  timeZone: string;
+}) {
+  const { day, date, today, failed, select, retry } = useHistory(
+    signal,
+    store,
+    timeZone,
+  );
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  return (
+    <section
+      aria-labelledby="history-heading"
+      className="min-w-0 space-y-3 rounded-lg border border-input p-4"
+    >
+      <h3
+        className="font-semibold"
+        id="history-heading"
+        ref={heading}
+        tabIndex={-1}
+      >
+        History
+      </h3>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          aria-label="Previous day"
+          disabled={!date || date <= "0001-01-01"}
+          onClick={() => select(shiftDay(date, -1))}
+        >
+          Previous
+        </Button>
+        <div className="min-w-32 basis-40 grow">
+          <Input
+            aria-label="History date"
+            type="date"
+            min="0001-01-01"
+            max={today}
+            value={date}
+            disabled={!today}
+            onChange={(event) => select(event.currentTarget.value)}
+          />
+        </div>
+        <Button
+          aria-label="Next day"
+          disabled={!date || !today || date >= today}
+          onClick={() => select(shiftDay(date, 1))}
+        >
+          Next
+        </Button>
+      </div>
+      {day ? (
+        <HistoryDayView day={day} timeZone={timeZone} />
+      ) : failed ? (
+        <div className="space-y-2">
+          <p role="alert">Couldn’t load history.</p>
+          <Button
+            onClick={() => {
+              heading.current?.focus();
+              retry();
+            }}
+          >
+            Retry refresh
+          </Button>
+        </div>
+      ) : (
+        <p role="status">Loading history…</p>
+      )}
+    </section>
+  );
+}
+
+type HistoryRead = {
+  date?: string;
+  revision: number;
+};
+
+function useHistory(
+  signal: AbortSignal,
+  store: TrackingStore,
+  timeZone: string,
+) {
+  const { status, refreshSession } = useBrowserSession();
+  const selection = useStore(store, (state) => state.historyDate);
+  const revision = useStore(store, (state) => state.historyRevision);
+  const selectedDate =
+    selection?.timeZone === timeZone ? selection.date : undefined;
+  const [today, setToday] = useState<string>();
+  const [loaded, setLoaded] = useState<{
+    page: HistoryPage;
+    revision: number;
+  }>();
+  const [failedRequest, setFailedRequest] = useState<HistoryRead>();
+  const page = loaded?.revision === revision ? loaded.page : undefined;
+  const date = selectedDate ?? today ?? "";
+  const day = page?.days.find((value) => value.date === date);
+  const failed =
+    failedRequest?.revision === revision && failedRequest.date === selectedDate;
+  const continuation =
+    page?.next?.through === selectedDate ? page?.next : undefined;
+
+  useEffect(() => {
+    if (selection && selection.timeZone !== timeZone) {
+      store.setState({ historyDate: undefined });
+    }
+  }, [selection, store, timeZone]);
+
+  useEffect(() => {
+    if (status !== "available" || day || failed || signal.aborted) return;
+    const controller = new AbortController();
+    const readSignal = AbortSignal.any([signal, controller.signal]);
+
+    function isCurrent() {
+      const state = store.getState();
+      const date =
+        state.historyDate?.timeZone === timeZone
+          ? state.historyDate.date
+          : undefined;
+      return (
+        !readSignal.aborted &&
+        state.historyRevision === revision &&
+        date === selectedDate
+      );
+    }
+
+    async function load() {
+      try {
+        const result = await readHistory(
+          continuation ?? { through: selectedDate, timeZone },
+          readSignal,
+        );
+        if (!isCurrent()) return;
+        setLoaded({ page: result, revision });
+        if (!selectedDate) setToday(result.through);
+      } catch (error) {
+        if (!isCurrent()) return;
+        setFailedRequest({ date: selectedDate, revision });
+        if (
+          error instanceof ApiProblemError &&
+          [
+            "/api/problems/authentication-required",
+            "/api/problems/time-zone-changed",
+          ].includes(error.problem.type)
+        ) {
+          void refreshSession();
+        }
+      }
+    }
+
+    void load();
+    return () => controller.abort();
+  }, [
+    continuation,
+    day,
+    failed,
+    refreshSession,
+    revision,
+    selectedDate,
+    signal,
+    status,
+    store,
+    timeZone,
+  ]);
+
+  function select(value: string) {
+    if (!value || value < "0001-01-01" || !today || value > today) return;
+    setFailedRequest(undefined);
+    store.setState({
+      historyDate: value === today ? undefined : { date: value, timeZone },
+    });
+  }
+
+  return {
+    day,
+    date,
+    today,
+    failed,
+    select,
+    retry: () => setFailedRequest(undefined),
+  };
+}
+
+function HistoryDayView({
+  day,
+  timeZone,
+}: {
+  day: HistoryDay;
+  timeZone: string;
+}) {
+  const clock = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+    timeZoneName: "shortOffset",
+  });
+
+  return (
+    <>
+      <p className="flex flex-wrap items-baseline gap-x-3">
+        <span>Daily total</span>
+        <strong className="font-mono text-xl tabular-nums">
+          {formatDuration(day.totalMicros)}
+        </strong>
+      </p>
+      {day.portions.length === 0 ? (
+        <p className="text-muted-foreground">No Time Entries for this day.</p>
+      ) : (
+        <ul className="divide-y divide-input">
+          {day.portions.map(({ startAt, endAt, durationMicros, timeEntry }) => (
+            <li
+              className="flex flex-wrap items-baseline justify-between gap-x-4 py-3"
+              key={`${timeEntry.entryId}-${startAt}`}
+            >
+              <div className="min-w-0">
+                <p className="wrap-anywhere font-medium">
+                  {timeEntry.description || "Time Entry"}
+                </p>
+                <p className="text-muted-foreground text-sm">
+                  {clock.format(new Date(startAt))} to{" "}
+                  {clock.format(new Date(endAt))}
+                </p>
+              </div>
+              <strong className="font-mono tabular-nums">
+                {formatDuration(durationMicros)}
+              </strong>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+function shiftDay(date: string, offset: number) {
+  const calendar = new Date(`${date}T00:00:00Z`);
+  calendar.setUTCDate(calendar.getUTCDate() + offset);
+  return calendar.toISOString().slice(0, 10);
+}
+
+function formatDuration(micros: number) {
+  const seconds = Math.floor(micros / 1_000_000);
+  return [
+    Math.floor(seconds / 3600),
+    Math.floor(seconds / 60) % 60,
+    seconds % 60,
+  ]
+    .map((value) => String(value).padStart(2, "0"))
+    .join(":");
+}

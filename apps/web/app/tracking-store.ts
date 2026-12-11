@@ -5,6 +5,8 @@ type TimerAction =
   | { kind: "Stop"; timerId: string };
 
 type TrackingState = {
+  historyDate?: { date: string; timeZone: string };
+  historyRevision: number;
   timerSubmission?: {
     action: TimerAction;
     phase: "writing" | "uncertain";
@@ -12,7 +14,7 @@ type TrackingState = {
 };
 
 export function createTrackingStore() {
-  return createStore<TrackingState>(() => ({}));
+  return createStore<TrackingState>(() => ({ historyRevision: 0 }));
 }
 
 export type TrackingStore = ReturnType<typeof createTrackingStore>;

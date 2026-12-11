@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import type { AxiosAdapter, InternalAxiosRequestConfig } from "axios";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -114,7 +115,8 @@ test("replays uncertain Start and Stop and keeps a confirmed save visible across
   expect(await screen.findByText("Couldn’t refresh the Timer.")).toBeVisible();
 
   failRefresh = false;
-  fireEvent.click(screen.getByRole("button", { name: "Retry refresh" }));
+  const timer = within(screen.getByRole("region", { name: "Timer" }));
+  fireEvent.click(timer.getByRole("button", { name: "Retry refresh" }));
   expect(await screen.findByText("Stopped", { exact: true })).toBeVisible();
   expect(screen.getByText("Time Entry saved.")).toBeVisible();
   expect(screen.queryByText("Couldn’t refresh the Timer.")).toBeNull();
@@ -152,8 +154,6 @@ test("keeps an uncertain submission through a same-Account check and clears it o
   currentAccount = otherAccount;
   fireEvent.focus(window);
   expect(await screen.findByText(otherAccount.email)).toBeVisible();
-  expect(
-    await screen.findByRole("button", { name: "Start" }),
-  ).toBeVisible();
+  expect(await screen.findByRole("button", { name: "Start" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Retry Start" })).toBeNull();
 });
