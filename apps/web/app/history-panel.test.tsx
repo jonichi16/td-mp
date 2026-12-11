@@ -96,6 +96,8 @@ test("opens on the saved-zone date and navigates to the previous Calendar Day", 
               timeEntry: {
                 ...portion.timeEntry,
                 entryId: "4568ad46-a677-4ab7-8e60-6f60098831c5",
+                startAt: endAt,
+                endAt: "2025-12-14T16:00:01.500001Z",
                 description: "Writing",
               },
             },
@@ -128,7 +130,7 @@ test("opens on the saved-zone date and navigates to the previous Calendar Day", 
 });
 
 function emptyPage(through: string) {
-  const date = new Date(through + "T00:00:00Z");
+  const date = new Date(`${through}T00:00:00Z`);
   const days = Array.from({ length: 7 }, (_, index) => {
     const day = new Date(date);
     day.setUTCDate(day.getUTCDate() - index);
