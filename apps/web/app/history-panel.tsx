@@ -5,6 +5,7 @@ import { useStore } from "zustand";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { ApiProblemError } from "../lib/api";
+import { formatDuration } from "../lib/duration";
 import { type HistoryDay, type HistoryPage, readHistory } from "../lib/history";
 import { useBrowserSession } from "./session-boundary";
 import type { TrackingStore } from "./tracking-store";
@@ -99,9 +100,20 @@ function useHistory(
   const { status, refreshSession } = useBrowserSession();
   const selection = useStore(store, (state) => state.historyDate);
   const revision = useStore(store, (state) => state.historyRevision);
+  const resetAt = useStore(store, (state) => state.historyResetAt);
   const selectedDate =
     selection?.timeZone === timeZone ? selection.date : undefined;
-  const [today, setToday] = useState<string>();
+  const [confirmedToday, setConfirmedToday] = useState<{
+    date: string;
+    revision: number;
+  }>();
+  // A Stop receipt can predate this reset. The default History read confirms today.
+  const today =
+    confirmedToday?.revision === revision
+      ? confirmedToday.date
+      : resetAt === undefined
+        ? undefined
+        : calendarDateFormatter(timeZone)(resetAt);
   const [loaded, setLoaded] = useState<{
     page: HistoryPage;
     revision: number;
@@ -147,7 +159,8 @@ function useHistory(
         );
         if (!isCurrent()) return;
         setLoaded({ page: result, revision });
-        if (!selectedDate) setToday(result.through);
+        if (!selectedDate)
+          setConfirmedToday({ date: result.through, revision });
       } catch (error) {
         if (!isCurrent()) return;
         setFailedRequest({ date: selectedDate, revision });
@@ -211,13 +224,21 @@ function HistoryDayView({
     hourCycle: "h23",
     timeZoneName: "shortOffset",
   });
+  const localDate = calendarDateFormatter(timeZone);
+
+  function formatEndpoint(instant: string) {
+    const timestamp = Date.parse(instant);
+    const date = localDate(timestamp);
+    const time = clock.format(timestamp);
+    return date === day.date ? time : `${date} ${time}`;
+  }
 
   return (
     <>
       <p className="flex flex-wrap items-baseline gap-x-3">
         <span>Daily total</span>
         <strong className="font-mono text-xl tabular-nums">
-          {formatDuration(day.totalMicros)}
+          {formatDuration(Math.floor(day.totalMicros / 1_000_000))}
         </strong>
       </p>
       {day.portions.length === 0 ? (
@@ -234,12 +255,11 @@ function HistoryDayView({
                   {timeEntry.description || "Time Entry"}
                 </p>
                 <p className="text-muted-foreground text-sm">
-                  {clock.format(new Date(startAt))} to{" "}
-                  {clock.format(new Date(endAt))}
+                  {formatEndpoint(startAt)} to {formatEndpoint(endAt)}
                 </p>
               </div>
               <strong className="font-mono tabular-nums">
-                {formatDuration(durationMicros)}
+                {formatDuration(Math.floor(durationMicros / 1_000_000))}
               </strong>
             </li>
           ))}
@@ -255,13 +275,19 @@ function shiftDay(date: string, offset: number) {
   return calendar.toISOString().slice(0, 10);
 }
 
-function formatDuration(micros: number) {
-  const seconds = Math.floor(micros / 1_000_000);
-  return [
-    Math.floor(seconds / 3600),
-    Math.floor(seconds / 60) % 60,
-    seconds % 60,
-  ]
-    .map((value) => String(value).padStart(2, "0"))
-    .join(":");
+function calendarDateFormatter(timeZone: string) {
+  const formatter = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  return (timestamp: number) => {
+    const { year, month, day } = Object.fromEntries(
+      formatter
+        .formatToParts(timestamp)
+        .map(({ type, value }) => [type, value]),
+    );
+    return `${year.padStart(4, "0")}-${month}-${day}`;
+  };
 }

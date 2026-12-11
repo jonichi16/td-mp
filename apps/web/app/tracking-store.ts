@@ -7,6 +7,7 @@ type TimerAction =
 type TrackingState = {
   historyDate?: { date: string; timeZone: string };
   historyRevision: number;
+  historyResetAt?: number;
   timerSubmission?: {
     action: TimerAction;
     phase: "writing" | "uncertain";

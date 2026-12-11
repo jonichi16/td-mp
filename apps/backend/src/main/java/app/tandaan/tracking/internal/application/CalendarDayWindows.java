@@ -60,17 +60,21 @@ final class CalendarDayWindows {
         return windows;
     }
 
-    static Instant earlier(Instant first, Instant second) {
+    private static Instant earlier(Instant first, Instant second) {
         return first.isBefore(second) ? first : second;
     }
 
-    static Instant later(Instant first, Instant second) {
+    private static Instant later(Instant first, Instant second) {
         return first.isAfter(second) ? first : second;
     }
 
     record Window(Instant startAt, Instant endAt) {
         boolean overlaps(Instant start, Instant end) {
             return startAt.isBefore(end) && endAt.isAfter(start);
+        }
+
+        Window clip(Instant start, Instant end) {
+            return overlaps(start, end) ? new Window(later(startAt, start), earlier(endAt, end)) : null;
         }
     }
 

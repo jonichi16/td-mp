@@ -10,6 +10,7 @@ import {
 import { useStore } from "zustand";
 import { Button } from "../components/ui/button";
 import { ApiProblemError } from "../lib/api";
+import { formatDuration } from "../lib/duration";
 import {
   type CurrentTimer,
   readCurrentTimer,
@@ -115,6 +116,7 @@ export function TimerPanel({
             timerSubmission: undefined,
             historyDate: undefined,
             historyRevision: historyRevision + 1,
+            historyResetAt: Date.now(),
           }));
         } else {
           store.setState({ timerSubmission: undefined });
@@ -299,20 +301,13 @@ function ElapsedTime({
   const seconds = Math.floor(
     Math.max(0, baseline + Math.max(0, now - observedAt)) / 1_000,
   );
-  const elapsed = [
-    Math.floor(seconds / 3_600),
-    Math.floor(seconds / 60) % 60,
-    seconds % 60,
-  ]
-    .map((value) => String(value).padStart(2, "0"))
-    .join(":");
   return (
     <span
       className="font-mono text-xl tabular-nums"
       role="timer"
       aria-label="Elapsed time"
     >
-      {elapsed}
+      {formatDuration(seconds)}
     </span>
   );
 }

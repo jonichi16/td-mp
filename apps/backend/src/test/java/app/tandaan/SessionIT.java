@@ -620,7 +620,7 @@ class SessionIT {
             assertProblem(trackingAccess(client, account, current), 403, "setup-required");
             assertThat(setTimeZone(client, account, "Asia/Manila").statusCode()).isEqualTo(200);
 
-            var initial = timerResponse(trackingAccess(client, account, current));
+            var initial = trackingJsonResponse(trackingAccess(client, account, current));
             assertThat(initial.required("runningTimer").isNull()).isTrue();
             assertThat(Instant.parse(initial.required("serverNow").asString())).isNotNull();
 
@@ -630,9 +630,9 @@ class SessionIT {
             assertProblem(client.send(request("/api/timers/start").header("Cookie", account.cookie())
                 .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString()),
                 403, "csrf-rejected");
-            var accepted = timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()));
+            var accepted = trackingJsonResponse(client.send(start, HttpResponse.BodyHandlers.ofString()));
             assertThat(UUID.fromString(accepted.required("timerId").asString())).isNotNull();
-            var running = timerResponse(trackingAccess(client, account, current));
+            var running = trackingJsonResponse(trackingAccess(client, account, current));
             assertThat(running.required("runningTimer")).isEqualTo(accepted);
             assertThat(Instant.parse(running.required("serverNow").asString()))
                 .isAfterOrEqualTo(Instant.parse(accepted.required("startedAt").asString()));
@@ -644,7 +644,7 @@ class SessionIT {
             var signIn = signIn(client, csrf(client, null), email, "This paper plane has a blue wing");
             assertThat(signIn.statusCode()).isEqualTo(200);
             Browser returning = csrf(client, sessionCookie(signIn));
-            assertThat(timerResponse(trackingAccess(client, returning, current)).required("runningTimer"))
+            assertThat(trackingJsonResponse(trackingAccess(client, returning, current)).required("runningTimer"))
                 .isEqualTo(accepted);
         }
     }
@@ -654,17 +654,17 @@ class SessionIT {
         try (var client = HttpClient.newHttpClient(); var connection = openDatabaseConnection()) {
             var account = readyAccount(client, "timer-stop@example.com");
             var start = startTimer(account, UUID.randomUUID());
-            var started = timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()));
+            var started = trackingJsonResponse(client.send(start, HttpResponse.BodyHandlers.ofString()));
             var anotherStart = startTimer(account, UUID.randomUUID());
-            assertThat(timerResponse(client.send(anotherStart, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
+            assertThat(trackingJsonResponse(client.send(anotherStart, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
 
             var stop = stopTimer(account, started.required("timerId").asString());
-            var stopped = timerResponse(client.send(stop, HttpResponse.BodyHandlers.ofString()));
+            var stopped = trackingJsonResponse(client.send(stop, HttpResponse.BodyHandlers.ofString()));
             assertThat(stopped.required("timerId")).isEqualTo(started.required("timerId"));
             assertThat(stopped.required("startedAt")).isEqualTo(started.required("startedAt"));
             assertThat(Instant.parse(stopped.required("stoppedAt").asString()))
                 .isAfter(Instant.parse(stopped.required("startedAt").asString()));
-            assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer")
+            assertThat(trackingJsonResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer")
                 .isNull()).isTrue();
 
             try (var entries = connection.prepareStatement("""
@@ -692,12 +692,12 @@ class SessionIT {
                 assertThat(delete.executeUpdate()).isEqualTo(1);
             }
 
-            var newer = timerResponse(client.send(startTimer(account, UUID.randomUUID()), HttpResponse.BodyHandlers.ofString()));
+            var newer = trackingJsonResponse(client.send(startTimer(account, UUID.randomUUID()), HttpResponse.BodyHandlers.ofString()));
             assertThat(newer.required("timerId")).isNotEqualTo(started.required("timerId"));
-            assertThat(timerResponse(client.send(stop, HttpResponse.BodyHandlers.ofString()))).isEqualTo(stopped);
-            assertThat(timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
-            assertThat(timerResponse(client.send(anotherStart, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
-            assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
+            assertThat(trackingJsonResponse(client.send(stop, HttpResponse.BodyHandlers.ofString()))).isEqualTo(stopped);
+            assertThat(trackingJsonResponse(client.send(start, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
+            assertThat(trackingJsonResponse(client.send(anotherStart, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
+            assertThat(trackingJsonResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
                 .isEqualTo(newer);
         }
     }
@@ -719,13 +719,13 @@ class SessionIT {
             var second = client.sendAsync(startTimer(account, UUID.randomUUID()), HttpResponse.BodyHandlers.ofString());
             waitForBlockedQuery(observer, firstPid, "INSERT INTO tracking.account_lock%");
 
-            var otherStarted = timerResponse(client.sendAsync(startTimer(other, actionId), HttpResponse.BodyHandlers.ofString())
+            var otherStarted = trackingJsonResponse(client.sendAsync(startTimer(other, actionId), HttpResponse.BodyHandlers.ofString())
                 .get(10, TimeUnit.SECONDS));
             Instant readyToUnlock = databaseNow(observer);
             gate.commit();
 
-            var started = timerResponse(first.get(10, TimeUnit.SECONDS));
-            assertThat(timerResponse(second.get(10, TimeUnit.SECONDS))).isEqualTo(started);
+            var started = trackingJsonResponse(first.get(10, TimeUnit.SECONDS));
+            assertThat(trackingJsonResponse(second.get(10, TimeUnit.SECONDS))).isEqualTo(started);
             assertThat(Instant.parse(started.required("startedAt").asString())).isAfterOrEqualTo(readyToUnlock);
             String timerId = started.required("timerId").asString();
             assertThat(otherStarted.required("timerId").asString()).isNotEqualTo(timerId);
@@ -743,14 +743,14 @@ class SessionIT {
             readyToUnlock = databaseNow(observer);
             gate.commit();
 
-            var stopped = timerResponse(stopping.get(10, TimeUnit.SECONDS));
-            assertThat(timerResponse(alsoStopping.get(10, TimeUnit.SECONDS))).isEqualTo(stopped);
+            var stopped = trackingJsonResponse(stopping.get(10, TimeUnit.SECONDS));
+            assertThat(trackingJsonResponse(alsoStopping.get(10, TimeUnit.SECONDS))).isEqualTo(stopped);
             assertThat(Instant.parse(stopped.required("stoppedAt").asString())).isAfterOrEqualTo(readyToUnlock);
             assertThat(countTimeEntries(observer, accountId)).isEqualTo(1);
             var foreignReplay = client.send(crossAccountStop, HttpResponse.BodyHandlers.ofString());
             assertProblem(foreignReplay, 404, "not-found");
             assertThat(foreignReplay.body()).isEqualTo(missing.body());
-            assertThat(timerResponse(trackingAccess(client, other, "/api/timers/current")).required("runningTimer"))
+            assertThat(trackingJsonResponse(trackingAccess(client, other, "/api/timers/current")).required("runningTimer"))
                 .isEqualTo(otherStarted);
         }
     }
@@ -770,13 +770,13 @@ class SessionIT {
 
             var start = startTimer(account, UUID.randomUUID());
             assertProblem(client.send(start, HttpResponse.BodyHandlers.ofString()), 503, "retryable-clock");
-            assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer")
+            assertThat(trackingJsonResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer")
                 .isNull()).isTrue();
             assertThat(countTimeEntries(database, accountId)).isEqualTo(1);
 
             updateTracking(database, "DELETE FROM tracking.time_entry WHERE account_id = ? AND entry_id = ?", accountId, entryId);
-            var started = timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()));
-            assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
+            var started = trackingJsonResponse(client.send(start, HttpResponse.BodyHandlers.ofString()));
+            assertThat(trackingJsonResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
                 .isEqualTo(started);
         }
     }
@@ -793,10 +793,10 @@ class SessionIT {
                 INSERT INTO tracking.timer_run (account_id, timer_id, started_at)
                 VALUES (?, ?, clock_timestamp() + interval '1 day')
                 """, accountId, timerId);
-            var original = timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer");
+            var original = trackingJsonResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer");
             var stop = stopTimer(account, timerId.toString());
             assertProblem(client.send(stop, HttpResponse.BodyHandlers.ofString()), 503, "retryable-clock");
-            assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
+            assertThat(trackingJsonResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
                 .isEqualTo(original);
             assertThat(countTimeEntries(database, accountId)).isZero();
 
@@ -805,7 +805,7 @@ class SessionIT {
                 UPDATE tracking.timer_run SET started_at = clock_timestamp() - interval '1 second'
                 WHERE account_id = ? AND timer_id = ?
                 """, accountId, timerId);
-            var stopped = timerResponse(client.send(stop, HttpResponse.BodyHandlers.ofString()));
+            var stopped = trackingJsonResponse(client.send(stop, HttpResponse.BodyHandlers.ofString()));
             assertThat(stopped.required("timerId").asString()).isEqualTo(timerId.toString());
             assertThat(countTimeEntries(database, accountId)).isEqualTo(1);
         }
@@ -826,7 +826,7 @@ class SessionIT {
                 """.formatted(actionId));
             try {
                 assertThat(client.send(start, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(500);
-                assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current"))
+                assertThat(trackingJsonResponse(trackingAccess(client, account, "/api/timers/current"))
                     .required("runningTimer").isNull()).isTrue();
                 assertThat(countTimeEntries(database, accountId)).isZero();
                 assertThat(countStartReceipts(database, accountId)).isZero();
@@ -834,10 +834,10 @@ class SessionIT {
                 statement.execute("ALTER TABLE tracking.timer_start_receipt DROP CONSTRAINT reject_test_start_receipt");
             }
 
-            var started = timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()));
-            assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
+            var started = trackingJsonResponse(client.send(start, HttpResponse.BodyHandlers.ofString()));
+            assertThat(trackingJsonResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
                 .isEqualTo(started);
-            assertThat(timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
+            assertThat(trackingJsonResponse(client.send(start, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
             assertThat(countStartReceipts(database, accountId)).isEqualTo(1);
             assertThat(countTimeEntries(database, accountId)).isZero();
         }
@@ -850,7 +850,7 @@ class SessionIT {
             var account = readyAccount(client, email);
             UUID accountId = accountId(database, email);
             var start = startTimer(account, UUID.randomUUID());
-            var started = timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()));
+            var started = trackingJsonResponse(client.send(start, HttpResponse.BodyHandlers.ofString()));
             UUID existingEntry = UUID.randomUUID();
             // Bypass the application invariant to make PostgreSQL reject the new Time Entry.
             updateTracking(database, """
@@ -860,14 +860,14 @@ class SessionIT {
             var stop = stopTimer(account, started.required("timerId").asString());
 
             assertThat(client.send(stop, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(500);
-            assertThat(timerResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
+            assertThat(trackingJsonResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
                 .isEqualTo(started);
-            assertThat(timerResponse(client.send(start, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
+            assertThat(trackingJsonResponse(client.send(start, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
             assertThat(countTimeEntries(database, accountId)).isEqualTo(1);
 
             updateTracking(database, "DELETE FROM tracking.time_entry WHERE account_id = ? AND entry_id = ?",
                 accountId, existingEntry);
-            assertThat(timerResponse(client.send(stop, HttpResponse.BodyHandlers.ofString())).required("timeEntryId").asString())
+            assertThat(trackingJsonResponse(client.send(stop, HttpResponse.BodyHandlers.ofString())).required("timeEntryId").asString())
                 .isNotEqualTo(existingEntry.toString());
             assertThat(countTimeEntries(database, accountId)).isEqualTo(1);
         }
@@ -878,13 +878,13 @@ class SessionIT {
         try (var client = HttpClient.newHttpClient()) {
             var owner = readyAccount(client, "entry-owner@example.com");
             var other = readyAccount(client, "entry-other@example.com");
-            var started = timerResponse(client.send(startTimer(owner, UUID.randomUUID()), HttpResponse.BodyHandlers.ofString()));
-            var stopped = timerResponse(client.send(stopTimer(owner, started.required("timerId").asString()),
+            var started = trackingJsonResponse(client.send(startTimer(owner, UUID.randomUUID()), HttpResponse.BodyHandlers.ofString()));
+            var stopped = trackingJsonResponse(client.send(stopTimer(owner, started.required("timerId").asString()),
                 HttpResponse.BodyHandlers.ofString()));
             String path = "/api/time-entries/" + stopped.required("timeEntryId").asString();
 
             var response = trackingAccess(client, owner, path);
-            var entry = timerResponse(response);
+            var entry = trackingJsonResponse(response);
             assertThat(entry.required("entryId")).isEqualTo(stopped.required("timeEntryId"));
             assertThat(entry.required("startAt")).isEqualTo(stopped.required("startedAt"));
             assertThat(entry.required("endAt")).isEqualTo(stopped.required("stoppedAt"));
@@ -920,7 +920,7 @@ class SessionIT {
             seedEntry(database, accountId(database, "history-other@example.com"),
                 "2025-12-07T15:00:00Z", "2025-12-07T16:00:00Z", "Private");
 
-            var page = timerResponse(trackingAccess(client, account, "/api/history?through=2025-12-15"));
+            var page = trackingJsonResponse(trackingAccess(client, account, "/api/history?through=2025-12-15"));
             assertThat(page.required("timeZone").asString()).isEqualTo("Asia/Manila");
             assertThat(page.required("from").asString()).isEqualTo("2025-12-09");
             assertThat(page.required("through").asString()).isEqualTo("2025-12-15");
@@ -934,7 +934,7 @@ class SessionIT {
             var morning = portions.required(1);
             assertThat(morning.required("startAt").asString()).isEqualTo("2025-12-14T16:00:00Z");
             assertThat(morning.required("durationMicros").asLong()).isEqualTo(750_000);
-            assertThat(morning.required("timeEntry")).isEqualTo(timerResponse(trackingAccess(client, account,
+            assertThat(morning.required("timeEntry")).isEqualTo(trackingJsonResponse(trackingAccess(client, account,
                 "/api/time-entries/" + overnight)));
             var evening = page.required("days").required(1);
             assertThat(evening.required("date").asString()).isEqualTo("2025-12-14");
@@ -949,7 +949,7 @@ class SessionIT {
                 JSON.createObjectNode().put("through", "2025-12-08").put("timeZone", "Asia/Manila"));
 
             String continuation = "/api/history?through=2025-12-08&timeZone=Asia%2FManila";
-            var older = timerResponse(trackingAccess(client, account, continuation));
+            var older = trackingJsonResponse(trackingAccess(client, account, continuation));
             assertThat(older.required("days").required(0).required("totalMicros").asLong()).isEqualTo(120_000_000);
             assertThat(older.required("days").required(1).required("portions").isEmpty()).isTrue();
             assertThat(older.required("next").isNull()).isTrue();
@@ -958,13 +958,19 @@ class SessionIT {
             var invalidated = trackingAccess(client, account, continuation);
             assertProblem(invalidated, 409, "time-zone-changed");
             assertThat(JSON.readTree(invalidated.body()).required("currentTimeZone").asString()).isEqualTo("Pacific/Kiritimati");
-            var today = timerResponse(trackingAccess(client, account, "/api/history"));
+            var today = trackingJsonResponse(trackingAccess(client, account, "/api/history"));
             assertThat(today.required("through").asString())
                 .isEqualTo(CLOCK.instant().atZone(ZoneId.of("Pacific/Kiritimati")).toLocalDate().toString());
-            var regrouped = timerResponse(trackingAccess(client, account, "/api/history?through=2025-12-15"));
+            var regrouped = trackingJsonResponse(trackingAccess(client, account, "/api/history?through=2025-12-15"));
             assertThat(regrouped.required("days").required(0).required("totalMicros").asLong()).isEqualTo(2_250_000);
             assertProblem(trackingAccess(client, account, "/api/history?through=2025-02-29"), 400, "malformed-request");
             assertProblem(trackingAccess(client, account, "/api/history?through="), 400, "malformed-request");
+
+            seedEntry(database, accountId, "-0001-12-20T00:00:00Z", "-0001-12-20T01:00:00Z", null);
+            var earliest = trackingJsonResponse(trackingAccess(client, account, "/api/history?through=0000-01-07"));
+            assertThat(earliest.required("from").asString()).isEqualTo("0000-01-01");
+            assertThat(earliest.required("next").isNull()).isTrue();
+            assertProblem(trackingAccess(client, account, "/api/history?through=0000-01-06"), 400, "malformed-request");
         }
     }
 
@@ -976,7 +982,7 @@ class SessionIT {
             UUID accountId = accountId(database, email);
             assertThat(setTimeZone(client, account, "America/St_Johns").statusCode()).isEqualTo(200);
             UUID repeated = seedEntry(database, accountId, "2010-11-07T02:29:00Z", "2010-11-07T03:31:00Z", "Recurring");
-            var page = timerResponse(trackingAccess(client, account, "/api/history?through=2010-11-13"));
+            var page = trackingJsonResponse(trackingAccess(client, account, "/api/history?through=2010-11-13"));
             assertThat(page.required("next").required("through").asString()).isEqualTo("2010-11-06");
             var recurring = page.required("days").required(6);
             assertThat(recurring.required("date").asString()).isEqualTo("2010-11-07");
@@ -990,14 +996,14 @@ class SessionIT {
             for (var portion : portions) {
                 assertThat(portion.required("timeEntry").required("entryId").asString()).isEqualTo(repeated.toString());
             }
-            var older = timerResponse(trackingAccess(client, account, "/api/history?through=2010-11-06"));
+            var older = trackingJsonResponse(trackingAccess(client, account, "/api/history?through=2010-11-06"));
             assertThat(older.required("next").isNull()).isTrue();
             assertThat(older.required("days").required(0).required("totalMicros").asLong()).isEqualTo(3_600_000_000L);
             assertThat(older.required("days").required(0).required("portions").size()).isEqualTo(2);
 
             assertThat(setTimeZone(client, account, "Pacific/Apia").statusCode()).isEqualTo(200);
             seedEntry(database, accountId, "2011-12-30T09:59:00Z", "2011-12-30T10:01:00Z", "Skipped date");
-            var skipped = timerResponse(trackingAccess(client, account, "/api/history?through=2011-12-31")).required("days");
+            var skipped = trackingJsonResponse(trackingAccess(client, account, "/api/history?through=2011-12-31")).required("days");
             assertThat(skipped.required(0).required("totalMicros").asLong()).isEqualTo(60_000_000L);
             assertThat(skipped.required(1).required("date").asString()).isEqualTo("2011-12-30");
             assertThat(skipped.required(1).required("totalMicros").asLong()).isZero();
@@ -1006,7 +1012,7 @@ class SessionIT {
 
             assertThat(setTimeZone(client, account, "America/New_York").statusCode()).isEqualTo(200);
             seedEntry(database, accountId, "2025-03-09T06:30:00Z", "2025-03-09T07:30:00Z", "Continuous date");
-            var daylight = timerResponse(trackingAccess(client, account, "/api/history?through=2025-03-09"))
+            var daylight = trackingJsonResponse(trackingAccess(client, account, "/api/history?through=2025-03-09"))
                 .required("days").required(0);
             assertThat(daylight.required("totalMicros").asLong()).isEqualTo(3_600_000_000L);
             assertThat(daylight.required("portions").size()).isEqualTo(1);
@@ -1099,7 +1105,7 @@ class SessionIT {
             .build();
     }
 
-    private static JsonNode timerResponse(HttpResponse<String> response) {
+    private static JsonNode trackingJsonResponse(HttpResponse<String> response) {
         assertThat(response.statusCode()).withFailMessage(response.body()).isEqualTo(200);
         assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
         return JSON.readTree(response.body());

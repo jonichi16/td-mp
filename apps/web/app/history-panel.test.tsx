@@ -11,7 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import type { AxiosAdapter, InternalAxiosRequestConfig } from "axios";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api } from "../lib/api";
 import { SessionBoundary } from "./session-boundary";
 import { SessionView } from "./session-view";
@@ -47,15 +47,21 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   Reflect.deleteProperty(window, "BroadcastChannel");
   api.defaults.adapter = originalAdapter;
 });
 
-function renderTracking(history: AxiosAdapter, timer?: AxiosAdapter) {
+function renderTracking(
+  history: AxiosAdapter,
+  timer?: AxiosAdapter,
+  timeZone = session.timeZone,
+) {
+  const readySession = { ...session, timeZone };
   api.defaults.adapter = async (config) => {
-    if (config.url === "/session") return response(config, session);
+    if (config.url === "/session") return response(config, readySession);
     if (config.url === "/csrf") {
-      return response(config, { token: "csrf-value", session });
+      return response(config, { token: "csrf-value", session: readySession });
     }
     if (timer && config.url?.startsWith("/timers/")) return timer(config);
     if (config.url === "/timers/current") {
@@ -149,7 +155,11 @@ function emptyPage(through: string) {
   };
 }
 
-test("refreshes today after Stop and keeps the confirmation visible if History fails", async () => {
+test("resets History across saved-zone midnight after replaying Stop when refresh fails", async () => {
+  vi.setSystemTime(new Date("2025-12-15T15:59:59Z"));
+  const afterMidnight = "2025-12-16";
+  const retryDay = "2025-12-17";
+  const refresh = Promise.withResolvers<void>();
   const runningTimer = {
     timerId: portion.timeEntry.entryId,
     startedAt: startAt,
@@ -158,22 +168,12 @@ test("refreshes today after Stop and keeps the confirmation visible if History f
   let failRefresh = true;
   const view = renderTracking(
     async (config) => {
-      if (stopped && failRefresh)
+      if (stopped && failRefresh) {
+        await refresh.promise;
         throw new Error("History service unavailable");
-      const date = config.params.through ?? through;
-      const page = emptyPage(date);
-      return response(
-        config,
-        stopped && date === through
-          ? {
-              ...page,
-              days: [
-                { date, totalMicros: 750_000, portions: [portion] },
-                ...page.days.slice(1),
-              ],
-            }
-          : page,
-      );
+      }
+      const date = config.params.through ?? (stopped ? retryDay : through);
+      return response(config, emptyPage(date));
     },
     async (config) => {
       if (config.url === "/timers/current") {
@@ -182,7 +182,10 @@ test("refreshes today after Stop and keeps the confirmation visible if History f
           runningTimer: stopped ? null : runningTimer,
         });
       }
-      stopped = true;
+      if (!stopped) {
+        stopped = true;
+        throw new Error("Stop response was interrupted");
+      }
       return response(config, {
         ...runningTimer,
         stoppedAt: endAt,
@@ -199,17 +202,66 @@ test("refreshes today after Stop and keeps the confirmation visible if History f
   const stop = await timer.findByRole("button", { name: "Stop" });
   await waitFor(() => expect(stop).toHaveAttribute("aria-disabled", "false"));
   fireEvent.click(stop);
+  const retryStop = await timer.findByRole("button", { name: "Retry Stop" });
 
+  vi.setSystemTime(new Date("2025-12-15T16:00:01Z"));
+  fireEvent.click(retryStop);
   expect(await timer.findByText("Time Entry saved.")).toBeVisible();
+  expect(history.getByRole("status")).toHaveTextContent("Loading history…");
+  expect(date).toHaveValue(afterMidnight);
+  expect(date).toHaveAttribute("max", afterMidnight);
+
+  refresh.resolve();
   expect(await history.findByRole("alert")).toHaveTextContent(
     "Couldn’t load history.",
   );
-  expect(date).toHaveValue(through);
+  expect(date).toHaveValue(afterMidnight);
+  vi.setSystemTime(new Date("2025-12-16T16:00:01Z"));
   failRefresh = false;
   fireEvent.click(history.getByRole("button", { name: "Retry refresh" }));
   expect(history.getByRole("heading", { name: "History" })).toHaveFocus();
-  expect(await history.findByText("Reading")).toBeVisible();
+  expect(
+    await history.findByText("No Time Entries for this day."),
+  ).toBeVisible();
+  expect(date).toHaveValue(retryDay);
   expect(timer.getByText("Time Entry saved.")).toBeVisible();
+});
+
+test("labels a clipped endpoint whose local date differs from the selected day", async () => {
+  const date = "2010-11-07";
+  const timeZone = "America/St_Johns";
+  const clipped = {
+    ...portion,
+    startAt: "2010-11-07T02:30:00Z",
+    endAt: "2010-11-07T02:31:00Z",
+    durationMicros: 60_000_000,
+    timeEntry: {
+      ...portion.timeEntry,
+      startAt: "2010-11-07T02:29:00Z",
+      endAt: "2010-11-07T03:31:00Z",
+    },
+  };
+  const page = emptyPage(date);
+  const view = renderTracking(
+    async (config) =>
+      response(config, {
+        ...page,
+        timeZone,
+        days: [
+          { date, totalMicros: clipped.durationMicros, portions: [clipped] },
+          ...page.days.slice(1),
+        ],
+      }),
+    undefined,
+    timeZone,
+  );
+  const history = within(await view.findByRole("region", { name: "History" }));
+  expect(
+    await history.findByText(
+      "00:00:00 GMT-2:30 to 2010-11-06 23:01:00 GMT-3:30",
+    ),
+  ).toBeVisible();
+  expect(history.getAllByText("00:01:00")).toHaveLength(2);
 });
 
 test("ignores a History response superseded by a date-picker selection", async () => {

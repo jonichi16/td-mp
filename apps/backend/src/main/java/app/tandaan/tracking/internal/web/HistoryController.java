@@ -53,11 +53,15 @@ class HistoryController {
         if (through == null) {
             return null;
         }
-        if (!DATE_LABEL.matcher(through).matches() || through.compareTo("0000-01-07") < 0) {
+        if (!DATE_LABEL.matcher(through).matches()) {
             throw new MalformedQuery();
         }
         try {
-            return LocalDate.parse(through);
+            var date = LocalDate.parse(through);
+            if (date.isBefore(CalendarHistory.OLDEST_PAGE_END)) {
+                throw new MalformedQuery();
+            }
+            return date;
         } catch (DateTimeParseException invalid) {
             throw new MalformedQuery();
         }

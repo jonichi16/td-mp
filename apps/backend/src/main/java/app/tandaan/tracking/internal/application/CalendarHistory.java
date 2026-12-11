@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class CalendarHistory {
     private static final int PAGE_DAYS = 7;
+    public static final LocalDate OLDEST_PAGE_END = LocalDate.of(0, 1, PAGE_DAYS);
     private static final Comparator<Portion> PORTION_ORDER = Comparator.comparing(Portion::startAt).reversed()
         .thenComparing(portion -> portion.timeEntry().entryId().toString());
 
@@ -50,7 +51,8 @@ public class CalendarHistory {
 
         boolean earlier = snapshot.hasEarlier() || windows.before(from).stream().anyMatch(window ->
             snapshot.entries().stream().anyMatch(entry -> window.overlaps(entry.startAt(), entry.endAt())));
-        var next = earlier ? new Continuation(from.minusDays(1), timeZone) : null;
+        var nextThrough = from.minusDays(1);
+        var next = earlier && !nextThrough.isBefore(OLDEST_PAGE_END) ? new Continuation(nextThrough, timeZone) : null;
         return new Page(timeZone, from, through, List.copyOf(days), next);
     }
 
@@ -59,11 +61,10 @@ public class CalendarHistory {
         long totalMicros = 0;
         for (var window : windows) {
             for (var entry : entries) {
-                if (window.overlaps(entry.startAt(), entry.endAt())) {
-                    var start = CalendarDayWindows.later(window.startAt(), entry.startAt());
-                    var end = CalendarDayWindows.earlier(window.endAt(), entry.endAt());
-                    var durationMicros = Duration.between(start, end).toNanos() / 1_000;
-                    portions.add(new Portion(start, end, durationMicros, TimeEntry.from(entry)));
+                var clipped = window.clip(entry.startAt(), entry.endAt());
+                if (clipped != null) {
+                    var durationMicros = Duration.between(clipped.startAt(), clipped.endAt()).toNanos() / 1_000;
+                    portions.add(new Portion(clipped.startAt(), clipped.endAt(), durationMicros, TimeEntry.from(entry)));
                     totalMicros += durationMicros;
                 }
             }
