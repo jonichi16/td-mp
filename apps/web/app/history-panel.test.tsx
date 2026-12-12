@@ -631,6 +631,77 @@ test.each([
   },
 );
 
+test("keeps other Delete actions available while a Time Entry still needs checking", async () => {
+  const reading = portion.timeEntry;
+  const writing = {
+    startAt: endAt,
+    endAt: "2025-12-14T16:00:01.500001Z",
+    durationMicros: 750_000,
+    timeEntry: {
+      ...reading,
+      entryId: "4568ad46-a677-4ab7-8e60-6f60098831c5",
+      startAt: endAt,
+      endAt: "2025-12-14T16:00:01.500001Z",
+      description: "Writing",
+    },
+  };
+  let writingDeleted = false;
+  const requests: string[] = [];
+  const view = renderTracking(
+    async (config) => {
+      const page = emptyPage(config.params.through ?? through);
+      page.days[0] = {
+        date: through,
+        totalMicros: writingDeleted ? 750_000 : 1_500_000,
+        portions: writingDeleted ? [portion] : [portion, writing],
+      };
+      return response(config, page);
+    },
+    undefined,
+    session.timeZone,
+    async (config) => {
+      if (config.url === `/time-entries/${reading.entryId}`) {
+        requests.push(config.method ?? "");
+        if (!writingDeleted) throw new Error("Connection interrupted");
+        return {
+          ...response(config, reading),
+          headers: { etag: reading.etag },
+        };
+      }
+      writingDeleted = true;
+      return { ...response(config, undefined), status: 204 };
+    },
+  );
+
+  const history = within(await view.findByRole("region", { name: "History" }));
+  const deleteReading = await history.findByRole("button", {
+    name: "Delete Reading",
+  });
+  fireEvent.click(deleteReading);
+  const dialog = () =>
+    within(screen.getByRole("dialog", { name: "Delete Time Entry?" }));
+  fireEvent.click(dialog().getByRole("button", { name: "Delete" }));
+  await screen.findByRole("button", { name: "Check Time Entry" });
+  fireEvent.click(dialog().getByRole("button", { name: "Cancel" }));
+
+  const deleteWriting = history.getByRole("button", { name: "Delete Writing" });
+  expect(deleteWriting).toBeEnabled();
+  fireEvent.click(deleteWriting);
+  expect(dialog().getByText("Writing")).toBeVisible();
+  fireEvent.click(dialog().getByRole("button", { name: "Delete" }));
+  await history.findByText("Time Entry deleted.");
+
+  fireEvent.click(
+    await history.findByRole("button", { name: "Delete Reading" }),
+  );
+  expect(dialog().getByText("Reading")).toBeVisible();
+  fireEvent.click(dialog().getByRole("button", { name: "Check Time Entry" }));
+  expect(
+    await dialog().findByRole("button", { name: "Retry Delete" }),
+  ).toBeEnabled();
+  expect(requests).toEqual(["delete", "get", "get"]);
+});
+
 function entryProblem(
   config: InternalAxiosRequestConfig,
   status: number,

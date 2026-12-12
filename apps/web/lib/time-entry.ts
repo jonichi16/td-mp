@@ -26,10 +26,7 @@ export async function addTimeEntry(
       signal,
       timeout: 15_000,
     })
-    .catch((error: unknown) => {
-      const problem = readProblem(error);
-      throw problem ? new ApiProblemError(problem) : error;
-    });
+    .catch(throwTimeEntryError);
   return addReceipt.parse(response.data);
 }
 
@@ -46,10 +43,7 @@ export type TimeEntry = z.infer<typeof timeEntry>;
 export async function readTimeEntry(entryId: string, signal: AbortSignal) {
   const response = await api
     .get<unknown>(`/time-entries/${entryId}`, { signal, timeout: 15_000 })
-    .catch((error: unknown) => {
-      const problem = readProblem(error);
-      throw problem ? new ApiProblemError(problem) : error;
-    });
+    .catch(throwTimeEntryError);
   const entry = timeEntry.parse(response.data);
   if (entry.entryId !== entryId || entry.etag !== response.headers.etag) {
     throw new Error("The response did not identify the current Time Entry.");
@@ -68,11 +62,13 @@ export async function deleteTimeEntry(
       signal,
       timeout: 15_000,
     })
-    .catch((error: unknown) => {
-      const problem = readProblem(error);
-      throw problem ? new ApiProblemError(problem) : error;
-    });
+    .catch(throwTimeEntryError);
   if (response.status !== 204) {
     throw new Error("The response did not confirm deletion.");
   }
+}
+
+function throwTimeEntryError(error: unknown): never {
+  const problem = readProblem(error);
+  throw problem ? new ApiProblemError(problem) : error;
 }

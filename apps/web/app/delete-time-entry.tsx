@@ -23,18 +23,18 @@ const actionLabels = {
   changed: "Delete updated Time Entry",
 } satisfies Record<DeleteSubmission["phase"], string>;
 
+function isDeleteBusy(phase: DeleteSubmission["phase"] | undefined) {
+  return phase === "deleting" || phase === "checking";
+}
+
 export function DeleteTimeEntry({
   heading,
-  open,
-  setOpen,
   signal,
   store,
   timeZone,
   trigger,
 }: {
   heading: RefObject<HTMLHeadingElement | null>;
-  open: boolean;
-  setOpen: (open: boolean) => void;
   signal: AbortSignal;
   store: TrackingStore;
   timeZone: string;
@@ -43,11 +43,11 @@ export function DeleteTimeEntry({
   const { getCsrfToken, recoverTrackingWriteSession, refreshSession, status } =
     useBrowserSession();
   const submission = useStore(store, (state) => state.deleteSubmission);
+  const open = Boolean(submission);
   const phase = submission?.phase;
-  const busy = phase === "deleting" || phase === "checking";
+  const busy = isDeleteBusy(phase);
   const [confirmation, setConfirmation] = useState("");
   const cancel = useRef<HTMLButtonElement>(null);
-  const resume = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef(false);
 
   useEffect(() => {
@@ -55,37 +55,55 @@ export function DeleteTimeEntry({
     returnFocus.current = false;
     const origin = trigger.current;
     const destination =
-      origin?.isConnected && !origin.disabled
-        ? origin
-        : (resume.current ?? heading.current);
+      origin?.isConnected && !origin.disabled ? origin : heading.current;
     destination?.focus();
     trigger.current = null;
   }, [heading, open, status, trigger]);
 
   function close() {
-    const phase = store.getState().deleteSubmission?.phase;
-    if (phase === "deleting" || phase === "checking") return;
-    if (phase !== "check") store.setState({ deleteSubmission: undefined });
+    const { deleteSubmission, deleteChecks } = store.getState();
+    if (!deleteSubmission || isDeleteBusy(deleteSubmission.phase)) return;
+    const checks = new Map(deleteChecks);
+    if (deleteSubmission.phase === "check") {
+      checks.set(deleteSubmission.entry.entryId, deleteSubmission);
+    } else {
+      checks.delete(deleteSubmission.entry.entryId);
+    }
     returnFocus.current = true;
-    setOpen(false);
+    store.setState({ deleteSubmission: undefined, deleteChecks: checks });
   }
 
-  function confirmDeletion(message: string) {
+  function confirmDeletion(pending: DeleteSubmission, message: string) {
     setConfirmation(message);
-    store.setState(
-      ({ deleteSubmission, historyDate, historyReset, historyRevision }) => ({
-        deleteSubmission: undefined,
-        historyDate:
-          historyDate ??
-          (deleteSubmission?.historyReset === historyReset
-            ? deleteSubmission?.historyDate
-            : undefined),
-        historyRevision: historyRevision + 1,
-      }),
-    );
     trigger.current = null;
     returnFocus.current = true;
-    setOpen(false);
+    store.setState(
+      ({ deleteChecks, historyDate, historyReset, historyRevision }) => {
+        const checks = new Map(deleteChecks);
+        checks.delete(pending.entry.entryId);
+        return {
+          deleteSubmission: undefined,
+          deleteChecks: checks,
+          historyDate:
+            historyDate ??
+            (pending.historyReset === historyReset
+              ? pending.historyDate
+              : undefined),
+          historyRevision: historyRevision + 1,
+        };
+      },
+    );
+  }
+
+  function handleDeletionFailure(pending: DeleteSubmission, error: unknown) {
+    if (signal.aborted) return;
+    const type =
+      error instanceof ApiProblemError ? error.problem.type : undefined;
+    if (type === "/api/problems/not-found") {
+      confirmDeletion(pending, "Time Entry was already absent.");
+      return;
+    }
+    return { type };
   }
 
   async function checkEntry(pending: DeleteSubmission) {
@@ -113,16 +131,11 @@ export function DeleteTimeEntry({
               },
       });
     } catch (error) {
-      if (signal.aborted) return;
-      const type =
-        error instanceof ApiProblemError ? error.problem.type : undefined;
-      if (type === "/api/problems/not-found") {
-        confirmDeletion("Time Entry was already absent.");
-        return;
-      }
+      const failure = handleDeletionFailure(pending, error);
+      if (!failure) return;
       if (
-        type === "/api/problems/authentication-required" ||
-        type === "/api/problems/setup-required"
+        failure.type === "/api/problems/authentication-required" ||
+        failure.type === "/api/problems/setup-required"
       ) {
         await refreshSession();
       }
@@ -142,7 +155,7 @@ export function DeleteTimeEntry({
     const pending = store.getState().deleteSubmission;
     if (!pending || status !== "available" || signal.aborted) return;
     const { entry, phase } = pending;
-    if (phase === "deleting" || phase === "checking") return;
+    if (isDeleteBusy(phase)) return;
     if (phase === "check") {
       await checkEntry(pending);
       return;
@@ -173,18 +186,13 @@ export function DeleteTimeEntry({
 
     try {
       await deleteTimeEntry(entry, csrf, signal);
-      if (!signal.aborted) confirmDeletion("Time Entry deleted.");
+      if (!signal.aborted) confirmDeletion(pending, "Time Entry deleted.");
     } catch (error) {
-      if (signal.aborted) return;
-      const type =
-        error instanceof ApiProblemError ? error.problem.type : undefined;
-      if (type === "/api/problems/not-found") {
-        confirmDeletion("Time Entry was already absent.");
-        return;
-      }
+      const failure = handleDeletionFailure(pending, error);
+      if (!failure) return;
       const recovery = await recoverTrackingWriteSession(
         expectedSession,
-        type,
+        failure.type,
         "Session refreshed. Try deleting again.",
       );
       if (signal.aborted) return;
@@ -212,21 +220,9 @@ export function DeleteTimeEntry({
 
   return (
     <>
-      {!open && phase === "check" && (
-        <Button
-          onClick={(event) => {
-            trigger.current = event.currentTarget;
-            setOpen(true);
-          }}
-          ref={resume}
-          type="button"
-        >
-          Resume deletion
-        </Button>
-      )}
       {confirmation && <p role="status">{confirmation}</p>}
       <Dialog
-        open={open && status === "available" && Boolean(submission)}
+        open={open && status === "available"}
         onOpenChange={(next) => {
           if (!next) close();
         }}

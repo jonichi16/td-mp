@@ -11,7 +11,7 @@ import type { TimeEntry } from "../lib/time-entry";
 import { AddMissedTime } from "./add-missed-time";
 import { DeleteTimeEntry } from "./delete-time-entry";
 import { useBrowserSession } from "./session-boundary";
-import type { TrackingStore } from "./tracking-store";
+import type { DeleteSubmission, TrackingStore } from "./tracking-store";
 
 export function HistoryPanel({
   signal,
@@ -24,28 +24,15 @@ export function HistoryPanel({
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const deleteTrigger = useRef<HTMLButtonElement>(null);
-  const [deleteOpen, setDeleteOpen] = useState(false);
   const deletePending = useStore(store, (state) =>
     Boolean(state.deleteSubmission),
   );
+  const deleteChecks = useStore(store, (state) => state.deleteChecks);
 
-  function openDelete(
-    entry: TimeEntry,
-    button: HTMLButtonElement,
-    date: string,
-  ) {
-    const { deleteSubmission, historyReset } = store.getState();
-    if (deleteSubmission) return;
+  function openDelete(submission: DeleteSubmission, button: HTMLButtonElement) {
+    if (store.getState().deleteSubmission) return;
     deleteTrigger.current = button;
-    store.setState({
-      deleteSubmission: {
-        entry,
-        historyDate: { date, timeZone },
-        historyReset,
-        phase: "confirm",
-      },
-    });
-    setDeleteOpen(true);
+    store.setState({ deleteSubmission: submission });
   }
 
   return (
@@ -66,10 +53,20 @@ export function HistoryPanel({
           <AddMissedTime signal={signal} store={store} timeZone={timeZone} />
         </div>
       </div>
+      {Array.from(deleteChecks.values(), (submission) => (
+        <Button
+          aria-haspopup="dialog"
+          disabled={deletePending}
+          key={submission.entry.entryId}
+          onClick={(event) => openDelete(submission, event.currentTarget)}
+        >
+          Resume deletion
+          {deleteChecks.size > 1 &&
+            ` of ${submission.entry.description || "Time Entry"}`}
+        </Button>
+      ))}
       <DeleteTimeEntry
         heading={heading}
-        open={deleteOpen}
-        setOpen={setDeleteOpen}
         signal={signal}
         store={store}
         timeZone={timeZone}
@@ -77,7 +74,19 @@ export function HistoryPanel({
       />
       <HistoryContents
         deletePending={deletePending}
-        openDelete={openDelete}
+        openDelete={(entry, button, date) => {
+          const { deleteChecks, historyReset } = store.getState();
+          openDelete(
+            {
+              entry,
+              phase: "confirm",
+              ...deleteChecks.get(entry.entryId),
+              historyDate: { date, timeZone },
+              historyReset,
+            },
+            button,
+          );
+        }}
         heading={heading}
         key={timeZone}
         signal={signal}

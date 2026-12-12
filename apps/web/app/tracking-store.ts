@@ -21,6 +21,7 @@ type TrackingState = {
   historyRevision: number;
   historyReset?: HistoryReset;
   deleteSubmission?: DeleteSubmission;
+  deleteChecks: ReadonlyMap<string, DeleteSubmission>;
   addSubmission?: {
     action: AddTimeEntry;
     phase: "writing" | "uncertain";
@@ -32,7 +33,10 @@ type TrackingState = {
 };
 
 export function createTrackingStore() {
-  return createStore<TrackingState>(() => ({ historyRevision: 0 }));
+  return createStore<TrackingState>(() => ({
+    historyRevision: 0,
+    deleteChecks: new Map(),
+  }));
 }
 
 export type TrackingStore = ReturnType<typeof createTrackingStore>;
