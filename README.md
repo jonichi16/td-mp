@@ -25,6 +25,8 @@ Signup, verification resend, and password reset share an allowance of one link e
 
 Verification and password reset each allow 30 requests per IP in one hour by default. Configure the verification limit with `TANDAAN_SIGNUP_IP_MAX_REQUESTS` and `TANDAAN_SIGNUP_IP_WINDOW`, and the reset limit with `TANDAAN_PASSWORD_RESET_IP_MAX_REQUESTS` and `TANDAAN_PASSWORD_RESET_IP_WINDOW`. Use durations such as `60s` or `1h`. The backend uses the client address forwarded by Caddy. Route public traffic through the proxy.
 
+For deployment settings and the checks to run before opening signup, see [Verify production signup and recovery](docs/production-signup-verification.md).
+
 ## Workspace checks
 
 | Command          | Checks or output                                                                                                                |
