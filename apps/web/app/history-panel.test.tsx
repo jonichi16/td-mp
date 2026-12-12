@@ -800,6 +800,101 @@ test("edits the whole Time Entry from a clipped portion and reloads the selected
   ).toHaveFocus();
 });
 
+test("restores focus to the exact History portion used to resume an edit", async () => {
+  const timeZone = "America/St_Johns";
+  const whole = {
+    ...portion.timeEntry,
+    startAt: "2010-11-07T02:29:00Z",
+    endAt: "2010-11-07T03:31:00Z",
+  };
+  const edited = { ...whole, description: "Corrected", etag: '"2"' };
+  const firstMidnight = "2010-11-07T02:30:00Z";
+  const transition = "2010-11-07T02:31:00Z";
+  const secondMidnight = "2010-11-07T03:30:00Z";
+  let attempts = 0;
+  const view = renderTracking(
+    async (config) => {
+      const page = emptyPage(config.params.through ?? "2010-11-07");
+      page.timeZone = timeZone;
+      const timeEntry = attempts === 2 ? edited : whole;
+      for (const day of page.days) {
+        if (day.date === "2010-11-06") {
+          day.totalMicros = 3_600_000_000;
+          day.portions = [
+            {
+              startAt: transition,
+              endAt: secondMidnight,
+              durationMicros: 3_540_000_000,
+              timeEntry,
+            },
+            {
+              startAt: whole.startAt,
+              endAt: firstMidnight,
+              durationMicros: 60_000_000,
+              timeEntry,
+            },
+          ];
+        } else if (day.date === "2010-11-07") {
+          day.totalMicros = 120_000_000;
+          day.portions = [
+            {
+              startAt: secondMidnight,
+              endAt: whole.endAt,
+              durationMicros: 60_000_000,
+              timeEntry,
+            },
+            {
+              startAt: firstMidnight,
+              endAt: transition,
+              durationMicros: 60_000_000,
+              timeEntry,
+            },
+          ];
+        }
+      }
+      return response(config, page);
+    },
+    undefined,
+    timeZone,
+    async (config) => {
+      if (config.method === "get") {
+        return { ...response(config, whole), headers: { etag: whole.etag } };
+      }
+      if (++attempts === 1) throw new Error("Connection interrupted");
+      return { ...response(config, edited), headers: { etag: edited.etag } };
+    },
+  );
+  const history = within(await view.findByRole("region", { name: "History" }));
+  await history.findAllByRole("button", { name: "Edit Reading" });
+  fireEvent.click(history.getByRole("button", { name: "Previous day" }));
+  const previousDay = await history.findAllByRole("button", {
+    name: "Edit Reading",
+  });
+  fireEvent.click(previousDay[0]);
+  const dialog = () =>
+    within(screen.getByRole("dialog", { name: "Edit Time Entry" }));
+  fireEvent.change(dialog().getByLabelText("Description (optional)"), {
+    target: { value: "Corrected" },
+  });
+  fireEvent.click(dialog().getByRole("button", { name: "Save Time Entry" }));
+  await screen.findByRole("button", { name: "Retry Edit" });
+  fireEvent.click(dialog().getByRole("button", { name: "Close" }));
+  fireEvent.click(history.getByRole("button", { name: "Next day" }));
+
+  const origins = await history.findAllByRole("button", {
+    name: "Edit Reading",
+  });
+  expect(origins).toHaveLength(2);
+  origins[1].focus();
+  fireEvent.click(origins[1]);
+  fireEvent.click(dialog().getByRole("button", { name: "Retry Edit" }));
+  const refreshed = await history.findAllByRole("button", {
+    name: "Edit Corrected",
+  });
+  expect(refreshed).toHaveLength(2);
+  expect(refreshed[1]).toHaveFocus();
+});
+
 test.each(["matching", "changed", "retry"] as const)(
   "reads an uncertain edit before acting on a %s current version",
   async (outcome) => {

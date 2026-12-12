@@ -44,6 +44,7 @@ export function HistoryPanel({
   const editReturnFocus = useRef(false);
   const savedEditFocus = useRef<{
     entryId: string;
+    portionStart: string;
     date: string;
     timeZone: string;
   }>(undefined);
@@ -62,7 +63,7 @@ export function HistoryPanel({
         return;
       history.current
         ?.querySelector<HTMLButtonElement>(
-          `[data-edit-entry-id="${pending.entryId}"]:enabled`,
+          `[data-edit-entry-id="${pending.entryId}"][data-edit-portion-start="${pending.portionStart}"]:enabled`,
         )
         ?.focus();
     },
@@ -81,14 +82,11 @@ export function HistoryPanel({
   }, [edit?.open, status]);
 
   function openEdit(entry: TimeEntry, button: HTMLButtonElement, date: string) {
-    if (edit) {
-      if (edit.entry.entryId === entry.entryId) resumeEdit(button);
-      return;
-    }
+    if (edit && edit.entry.entryId !== entry.entryId) return;
     editTrigger.current = button;
-    setEditConfirmation("");
+    if (!edit) setEditConfirmation("");
     setEdit({
-      entry,
+      entry: edit?.entry ?? entry,
       open: true,
       date,
       timeZone,
@@ -115,7 +113,8 @@ export function HistoryPanel({
     if (!edit) return;
     setEditConfirmation(message);
     // Refresh removes the original control. Use the heading until History
-    // renders the matching Time Entry again.
+    // renders the same portion again.
+    const portionStart = editTrigger.current?.dataset.editPortionStart;
     editTrigger.current = null;
     closeEdit(false);
     const { historyDate, historyReset, historyRevision } = store.getState();
@@ -125,10 +124,15 @@ export function HistoryPanel({
         ? { date: edit.date, timeZone }
         : undefined);
     if (
+      portionStart &&
       refreshDate?.date === edit.date &&
       refreshDate.timeZone === edit.timeZone
     ) {
-      savedEditFocus.current = { entryId: edit.entry.entryId, ...refreshDate };
+      savedEditFocus.current = {
+        entryId: edit.entry.entryId,
+        portionStart,
+        ...refreshDate,
+      };
     }
     store.setState({
       historyDate: refreshDate,
@@ -516,6 +520,7 @@ function HistoryDayView({
                   aria-haspopup="dialog"
                   aria-label={`Edit ${timeEntry.description || "Time Entry"}`}
                   data-edit-entry-id={timeEntry.entryId}
+                  data-edit-portion-start={startAt}
                   disabled={Boolean(
                     editPending && editPending !== timeEntry.entryId,
                   )}
