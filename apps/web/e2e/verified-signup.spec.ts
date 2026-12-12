@@ -1385,9 +1385,7 @@ test("restarts History and preserves an open edit after a time zone settings sav
   await expect(description).toHaveValue("Review the night watch");
   await start.fill("2021-11-06T23:45");
   await edit.getByRole("button", { name: "Save Time Entry" }).click();
-  await expect(
-    history.getByText("Time Entry saved.", { exact: true }),
-  ).toBeVisible();
+  await expect(edit).toBeHidden();
   await date.fill("2021-11-06");
   await expect(history.getByText("Review the night watch")).toBeVisible();
   await expect(history.getByText("00:15:00", { exact: true })).toHaveCount(2);
