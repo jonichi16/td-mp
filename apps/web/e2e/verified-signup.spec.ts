@@ -82,7 +82,7 @@ async function createAccount(
 test.describe("time-zone setup with a browser suggestion", () => {
   test.use({ timezoneId: "Asia/Manila" });
 
-  test("confirms the suggested zone and reopens time tracking after refresh", async ({
+  test("confirms the suggested zone and restores the browser’s appearance", async ({
     page,
     request,
   }) => {
@@ -102,11 +102,35 @@ test.describe("time-zone setup with a browser suggestion", () => {
     ).toBeVisible();
     await expect(page.getByText("Asia/Manila", { exact: true })).toBeVisible();
 
+    await page.emulateMedia({ colorScheme: "dark" });
+    const root = page.locator("html");
+    await expect(root).toHaveAttribute("data-theme", "dark");
+    const settings = page.getByRole("button", { name: "Account settings" });
+    const dialog = page.getByRole("dialog", { name: "Account settings" });
+    const appearance = dialog.getByLabel("Appearance");
+    await settings.focus();
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeVisible();
+    await expect(appearance).toHaveValue("system");
+    await appearance.selectOption("light");
+    await expect(root).toHaveAttribute("data-theme", "light");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(settings).toBeFocused();
+
     await page.reload();
     await expect(
       page.getByRole("heading", { name: "Time tracking" }),
     ).toBeVisible();
     await expect(page.getByText("Asia/Manila", { exact: true })).toBeVisible();
+    await expect(root).toHaveAttribute("data-theme", "light");
+    await settings.click();
+    await expect(appearance).toHaveValue("light");
+    await appearance.selectOption("system");
+    await expect(root).toHaveAttribute("data-theme", "dark");
+    await dialog.getByRole("button", { name: "Sign out" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("status")).toHaveText("You’re signed out.");
   });
 });
 
@@ -1345,7 +1369,16 @@ test("restarts History and preserves an open edit after a time zone settings sav
   await expect(
     settings.getByText("Choose a named IANA time zone."),
   ).toBeVisible();
+  const settingsDialog = settings.getByRole("dialog", {
+    name: "Account settings",
+  });
+  const closeSettings = settingsDialog.getByRole("button", {
+    name: "Close account settings",
+  });
+  await closeSettings.click();
   await expect(settingsDate).toHaveValue("2021-11-07");
+  await settings.getByRole("button", { name: "Account settings" }).click();
+  await expect(zone).toHaveValue("Mars/Olympus");
 
   await settings.route("**/api/account/time-zone", async (route) => {
     const response = await route.fetch();
@@ -1365,6 +1398,7 @@ test("restarts History and preserves an open edit after a time zone settings sav
   await expect(
     settings.getByText("Time zone saved.", { exact: true }),
   ).toBeVisible();
+  await closeSettings.click();
   const newPage = await (await restarted).json();
   await expect(settingsDate).toHaveValue(newPage.through);
   await expect(settingsHistory.getByText("Night watch")).toHaveCount(0);

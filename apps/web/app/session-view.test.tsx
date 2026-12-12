@@ -7,6 +7,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  screen,
   waitFor,
   within,
 } from "@testing-library/react";
@@ -72,14 +73,19 @@ async function openTimeZoneSettings() {
   });
   const tab = renderTab();
   fireEvent.click(await tab.findByRole("button", { name: "Account settings" }));
-  const input = tab.getByLabelText("Time zone");
+  const settings = () =>
+    within(screen.getByRole("dialog", { name: "Account settings" }));
+  const input = settings().getByLabelText("Time zone");
 
   return {
     tab,
+    settings,
     input,
     submit(timeZone: string) {
       fireEvent.change(input, { target: { value: timeZone } });
-      fireEvent.click(tab.getByRole("button", { name: "Save time zone" }));
+      fireEvent.click(
+        settings().getByRole("button", { name: "Save time zone" }),
+      );
     },
   };
 }
@@ -169,12 +175,14 @@ test("changes the saved time zone from Account settings", async () => {
     return updatedAccount;
   });
 
-  const { tab, input, submit } = await openTimeZoneSettings();
+  const { tab, settings, input, submit } = await openTimeZoneSettings();
   expect(input).toHaveValue(readyAccount.timeZone);
   submit(updatedAccount.timeZone);
 
-  expect(await tab.findByText("Time zone saved.")).toBeVisible();
-  expect(tab.getByLabelText("Time zone")).toHaveValue(updatedAccount.timeZone);
+  expect(await screen.findByText("Time zone saved.")).toBeVisible();
+  expect(settings().getByLabelText("Time zone")).toHaveValue(
+    updatedAccount.timeZone,
+  );
   expect(tab.getByText(updatedAccount.timeZone)).toBeVisible();
 });
 
@@ -186,14 +194,13 @@ test("confirms a lost settings save after retrying the session check", async () 
     throw new Error("Save response was interrupted");
   });
 
-  const { tab, submit } = await openTimeZoneSettings();
+  const { tab, settings, submit } = await openTimeZoneSettings();
   submit(updatedAccount.timeZone);
   fireEvent.click(
     await tab.findByRole("button", { name: "Check session again" }),
   );
 
-  const confirmation = await tab.findByText("Time zone saved.");
-  expect(confirmation).toBeVisible();
+  expect(await screen.findByText("Time zone saved.")).toBeVisible();
   expect(tab.getByText(updatedAccount.timeZone)).toBeVisible();
 
   const changedElsewhere = { ...updatedAccount, timeZone: "Pacific/Auckland" };
@@ -201,12 +208,14 @@ test("confirms a lost settings save after retrying the session check", async () 
   fireEvent.focus(window);
 
   expect(await tab.findByText(changedElsewhere.timeZone)).toBeVisible();
-  expect(tab.getByLabelText("Time zone")).toHaveValue(
+  expect(settings().getByLabelText("Time zone")).toHaveValue(
     changedElsewhere.timeZone,
   );
-  expect(confirmation).toBeVisible();
+  expect(settings().getByText("Time zone saved.")).toBeVisible();
   expect(
-    tab.queryByText("Couldn’t confirm your time zone was saved. Try again."),
+    settings().queryByText(
+      "Couldn’t confirm your time zone was saved. Try again.",
+    ),
   ).toBeNull();
 });
 

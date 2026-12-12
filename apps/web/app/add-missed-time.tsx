@@ -1,5 +1,6 @@
 "use client";
 
+import { PlusIcon } from "lucide-react";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { Button } from "../components/ui/button";
@@ -223,11 +224,16 @@ export function AddMissedTime({
       }}
     >
       <DialogTrigger asChild>
-        <Button ref={trigger}>
+        <Button ref={trigger} variant="outline">
+          <PlusIcon aria-hidden="true" size={17} />
           {submission?.phase === "uncertain" ? "Retry Add" : "Add missed time"}
         </Button>
       </DialogTrigger>
-      {saved && <p role="status">Time Entry saved.</p>}
+      {saved && (
+        <p className="text-accent-ink text-sm" role="status">
+          Time Entry saved.
+        </p>
+      )}
       <DialogContent
         onCloseAutoFocus={(event) => event.preventDefault()}
         onOpenAutoFocus={(event) => {
@@ -237,9 +243,14 @@ export function AddMissedTime({
       >
         <form className="space-y-3" noValidate onSubmit={submit} ref={form}>
           <DialogTitle asChild>
-            <h4 className="font-semibold text-lg">Add missed time</h4>
+            <h2 className="font-semibold text-xl tracking-tight">
+              Add missed time
+            </h2>
           </DialogTitle>
-          <DialogDescription role={zoneChanged ? "status" : undefined}>
+          <DialogDescription
+            className="text-muted-foreground text-sm"
+            role={zoneChanged ? "status" : undefined}
+          >
             {zoneChanged
               ? `Review your draft in the saved time zone, ${timeZone}.`
               : `Times are in ${timeZone}.`}
@@ -257,7 +268,9 @@ export function AddMissedTime({
               />
             ))}
             <div className="space-y-1">
-              <label htmlFor={descriptionId}>Description (optional)</label>
+              <label className="font-medium text-sm" htmlFor={descriptionId}>
+                Description (optional)
+              </label>
               <Input
                 id={descriptionId}
                 value={description}
@@ -265,9 +278,13 @@ export function AddMissedTime({
               />
             </div>
           </fieldset>
-          {feedback && <p role="alert">{feedback}</p>}
+          {feedback && (
+            <p className="feedback" role="alert">
+              {feedback}
+            </p>
+          )}
           <div className="flex flex-wrap justify-end gap-2">
-            <Button disabled={writing} onClick={close}>
+            <Button disabled={writing} onClick={close} variant="outline">
               Cancel
             </Button>
             <Button aria-disabled={writing} ref={submitButton} type="submit">

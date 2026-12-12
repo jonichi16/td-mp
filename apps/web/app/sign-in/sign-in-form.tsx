@@ -81,33 +81,41 @@ export function SignInForm() {
 
   return (
     <form
-      className="max-w-sm space-y-3"
+      className="space-y-3.5"
       hidden={status !== "available"}
       onSubmit={submit}
     >
-      <label className="block font-medium" htmlFor="sign-in-email">
-        Email address
-      </label>
-      <Input
-        autoComplete="username"
-        id="sign-in-email"
-        inputMode="email"
-        name="email"
-        required
-        type="text"
-      />
-      <label className="block font-medium" htmlFor="sign-in-password">
-        Password
-      </label>
-      <Input
-        autoComplete="current-password"
-        id="sign-in-password"
-        name="password"
-        required
-        type="password"
-      />
-      {error && <p role="alert">{error}</p>}
-      <Button disabled={pending} type="submit">
+      <div className="space-y-1.5">
+        <label className="block font-medium text-sm" htmlFor="sign-in-email">
+          Email address
+        </label>
+        <Input
+          autoComplete="username"
+          id="sign-in-email"
+          inputMode="email"
+          name="email"
+          required
+          type="text"
+        />
+      </div>
+      <div className="space-y-1.5">
+        <label className="block font-medium text-sm" htmlFor="sign-in-password">
+          Password
+        </label>
+        <Input
+          autoComplete="current-password"
+          id="sign-in-password"
+          name="password"
+          required
+          type="password"
+        />
+      </div>
+      {error && (
+        <p className="feedback" role="alert">
+          {error}
+        </p>
+      )}
+      <Button className="w-full" disabled={pending} type="submit">
         {pending ? "Signing in…" : "Sign in"}
       </Button>
     </form>

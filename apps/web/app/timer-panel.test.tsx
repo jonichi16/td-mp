@@ -153,7 +153,14 @@ test("keeps an uncertain submission through a same-Account check and clears it o
 
   currentAccount = otherAccount;
   fireEvent.focus(window);
-  expect(await screen.findByText(otherAccount.email)).toBeVisible();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Account settings" }),
+  );
+  const settings = screen.getByRole("dialog", { name: "Account settings" });
+  expect(within(settings).getByText(otherAccount.email)).toBeVisible();
+  fireEvent.click(
+    within(settings).getByRole("button", { name: "Close account settings" }),
+  );
   expect(await screen.findByRole("button", { name: "Start" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Retry Start" })).toBeNull();
 });

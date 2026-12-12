@@ -63,7 +63,9 @@ export function TimeField({
   const label = name === "start" ? "Start" : "End";
   return (
     <div className="space-y-1">
-      <label htmlFor={id}>{label}</label>
+      <label className="font-medium text-sm" htmlFor={id}>
+        {label}
+      </label>
       <Input
         aria-describedby={issue && !draft.choices ? `${id}-issue` : undefined}
         aria-invalid={Boolean(issue && !draft.choices)}
@@ -77,12 +79,12 @@ export function TimeField({
         value={draft.value}
       />
       {draft.choices && (
-        <label className="block space-y-1">
+        <label className="block space-y-1 font-medium text-sm">
           <span>{label} occurrence</span>
           <select
             aria-describedby={issue ? `${id}-issue` : undefined}
             aria-invalid={Boolean(issue)}
-            className="block w-full rounded-md border border-input bg-background px-3 py-2"
+            className="form-control"
             disabled={readOnly}
             name={`${name}-offset`}
             onChange={(event) =>
@@ -102,7 +104,11 @@ export function TimeField({
           </select>
         </label>
       )}
-      {issue && <p id={`${id}-issue`}>{issue}</p>}
+      {issue && (
+        <p className="text-danger text-sm" id={`${id}-issue`}>
+          {issue}
+        </p>
+      )}
     </div>
   );
 }

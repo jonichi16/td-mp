@@ -220,7 +220,11 @@ export function DeleteTimeEntry({
 
   return (
     <>
-      {confirmation && <p role="status">{confirmation}</p>}
+      {confirmation && (
+        <p className="feedback mx-4 mb-3 sm:mx-5" role="status">
+          {confirmation}
+        </p>
+      )}
       <Dialog
         open={open && status === "available"}
         onOpenChange={(next) => {
@@ -239,9 +243,11 @@ export function DeleteTimeEntry({
           >
             <div className="space-y-3">
               <DialogTitle asChild>
-                <h4 className="font-semibold text-lg">Delete Time Entry?</h4>
+                <h2 className="font-semibold text-xl tracking-tight">
+                  Delete Time Entry?
+                </h2>
               </DialogTitle>
-              <DialogDescription>
+              <DialogDescription className="text-muted-foreground text-sm">
                 This permanently removes the whole Time Entry from every day it
                 appears in.
               </DialogDescription>
@@ -254,7 +260,11 @@ export function DeleteTimeEntry({
                   {formatEndpoint.format(new Date(submission.entry.endAt))}
                 </p>
               </div>
-              {submission.message && <p role="alert">{submission.message}</p>}
+              {submission.message && (
+                <p className="feedback" role="alert">
+                  {submission.message}
+                </p>
+              )}
               <div className="flex flex-wrap justify-end gap-2">
                 <Button
                   disabled={busy}

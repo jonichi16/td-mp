@@ -327,9 +327,14 @@ export function EditTimeEntry({
       >
         <form className="space-y-3" noValidate onSubmit={submit} ref={form}>
           <DialogTitle asChild>
-            <h4 className="font-semibold text-lg">Edit Time Entry</h4>
+            <h2 className="font-semibold text-xl tracking-tight">
+              Edit Time Entry
+            </h2>
           </DialogTitle>
-          <DialogDescription role={zoneChanged ? "status" : undefined}>
+          <DialogDescription
+            className="text-muted-foreground text-sm"
+            role={zoneChanged ? "status" : undefined}
+          >
             {zoneChanged
               ? `Review your draft in the saved time zone, ${timeZone}.`
               : `Times are in ${timeZone}.`}
@@ -366,7 +371,9 @@ export function EditTimeEntry({
               />
             ))}
             <div className="space-y-1">
-              <label htmlFor={descriptionId}>Description (optional)</label>
+              <label className="font-medium text-sm" htmlFor={descriptionId}>
+                Description (optional)
+              </label>
               <Input
                 id={descriptionId}
                 readOnly={phase === "missing"}
@@ -375,7 +382,11 @@ export function EditTimeEntry({
               />
             </div>
           </fieldset>
-          {feedback && <p role="alert">{feedback}</p>}
+          {feedback && (
+            <p className="feedback" role="alert">
+              {feedback}
+            </p>
+          )}
           {submission?.phase === "changed" && (
             <div className="space-y-2">
               <CurrentEntry entry={submission.current} timeZone={timeZone} />
@@ -420,7 +431,7 @@ function CurrentEntry({
   });
 
   return (
-    <div className="space-y-1 rounded-md border border-input p-3">
+    <div className="space-y-1 rounded-md border border-line bg-subtle p-3 text-sm">
       <p className="font-semibold">Current Time Entry</p>
       <p>{entry.description ?? "No description"}</p>
       <p>

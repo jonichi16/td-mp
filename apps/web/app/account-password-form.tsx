@@ -192,26 +192,43 @@ export function AccountPasswordForm({
     }
   }
 
-  if (!link) return <p role="status">Opening {form.linkName}…</p>;
+  if (!link)
+    return (
+      <p className="text-muted-foreground text-sm" role="status">
+        Opening {form.linkName}…
+      </p>
+    );
   const signedOut = status === "available" && session?.state === "signedOut";
 
   return (
     <>
       {!link.token && !error && !outcome && (
-        <p>This {form.linkName} is unusable.</p>
+        <p className="feedback">This {form.linkName} is unusable.</p>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p className="feedback" role="alert">
+          {error}
+        </p>
+      )}
       {outcome && (
         <section className="space-y-3">
-          {outcome === "uncertain" && <p role="status">{form.uncertain}</p>}
+          {outcome === "uncertain" && (
+            <p className="feedback" role="status">
+              {form.uncertain}
+            </p>
+          )}
           {outcome === "confirmed" && (
-            <p role="status">
+            <p className="feedback" role="status">
               {signedOut
                 ? "Password reset. Sign in with your new password."
                 : "Password reset."}
             </p>
           )}
-          {status === "checking" && <p role="status">Checking your session…</p>}
+          {status === "checking" && (
+            <p className="text-muted-foreground text-sm" role="status">
+              Checking your session…
+            </p>
+          )}
           {status === "unavailable" && (
             <>
               <p>Couldn’t check your session.</p>
@@ -224,7 +241,7 @@ export function AccountPasswordForm({
             session.state !== "signedOut" && (
               <>
                 <p>Currently signed in as {session.email}.</p>
-                <Link className="block underline" href="/">
+                <Link className="app-link text-sm" href="/">
                   {session.state === "setupRequired"
                     ? "Continue to time-zone setup"
                     : "Continue to Tandaan"}
@@ -235,11 +252,14 @@ export function AccountPasswordForm({
       )}
       {link.token && (
         <form
-          className="space-y-3"
+          className="space-y-3.5"
           key={link.revision}
           onSubmit={choosePassword}
         >
-          <label className="block font-medium" htmlFor="account-password">
+          <label
+            className="mb-1.5 block font-medium text-sm"
+            htmlFor="account-password"
+          >
             {form.passwordLabel}
           </label>
           <Input
@@ -250,22 +270,24 @@ export function AccountPasswordForm({
             required
             type="password"
           />
-          <p id="password-length">Use 15 to 128 characters.</p>
-          <Button disabled={pending} type="submit">
+          <p className="text-muted-foreground text-sm" id="password-length">
+            Use 15 to 128 characters.
+          </p>
+          <Button className="w-full" disabled={pending} type="submit">
             {pending ? "Checking…" : form.submitLabel}
           </Button>
         </form>
       )}
-      <Link className="block underline" href={form.freshLink}>
+      <Link className="app-link block w-fit text-sm" href={form.freshLink}>
         Request a fresh link
       </Link>
       {(!reset || !outcome || signedOut) && (
-        <Link className="block underline" href="/sign-in">
+        <Link className="app-link block w-fit text-sm" href="/sign-in">
           Sign in
         </Link>
       )}
       {!reset && (
-        <Link className="block underline" href="/forgot-password">
+        <Link className="app-link block w-fit text-sm" href="/forgot-password">
           Forgot password?
         </Link>
       )}

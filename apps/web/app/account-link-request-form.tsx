@@ -20,7 +20,6 @@ export function SignupForm() {
   return (
     <AccountLinkRequestForm
       action={requestVerificationEmail}
-      heading="Create an Account"
       sendLabel="Send verification email"
       resendLabel="Resend verification email"
       neutralMessage="If this address can receive a verification link, we’ll send one."
@@ -43,14 +42,12 @@ export function PasswordResetRequestForm() {
 
 function AccountLinkRequestForm({
   action,
-  heading,
   sendLabel,
   resendLabel,
   neutralMessage,
   retryMessage,
 }: {
   action: (email: string, csrf: string) => Promise<void>;
-  heading?: string;
   sendLabel: string;
   resendLabel: string;
   neutralMessage: string;
@@ -105,28 +102,37 @@ function AccountLinkRequestForm({
   }
 
   return (
-    <form className="max-w-sm space-y-3" onSubmit={send}>
-      {heading && <h2 className="font-semibold text-xl">{heading}</h2>}
-      <label className="block font-medium" htmlFor={emailId}>
-        Email address
-      </label>
-      <Input
-        autoComplete="email"
-        disabled={pending}
-        id={emailId}
-        name="email"
-        onChange={(event) => {
-          setEmail(event.target.value);
-          setSubmitted(false);
-          setError("");
-        }}
-        required
-        type="email"
-        value={email}
-      />
-      {error && <p role="alert">{error}</p>}
-      {submitted && <p role="status">{neutralMessage}</p>}
-      <Button disabled={pending} type="submit">
+    <form className="space-y-3.5" onSubmit={send}>
+      <div className="space-y-1.5">
+        <label className="block font-medium text-sm" htmlFor={emailId}>
+          Email address
+        </label>
+        <Input
+          autoComplete="email"
+          disabled={pending}
+          id={emailId}
+          name="email"
+          onChange={(event) => {
+            setEmail(event.target.value);
+            setSubmitted(false);
+            setError("");
+          }}
+          required
+          type="email"
+          value={email}
+        />
+      </div>
+      {error && (
+        <p className="feedback" role="alert">
+          {error}
+        </p>
+      )}
+      {submitted && (
+        <p className="feedback" role="status">
+          {neutralMessage}
+        </p>
+      )}
+      <Button className="w-full" disabled={pending} type="submit">
         {pending ? "Sending…" : submitted ? resendLabel : sendLabel}
       </Button>
     </form>

@@ -1,6 +1,6 @@
 "use client";
 
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { z } from "zod";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -10,9 +10,11 @@ import { useBrowserSession } from "./session-boundary";
 const timeZoneInput = z.string().trim().min(1);
 
 export function TimeZoneForm({
+  render,
   savedTimeZone,
   signal,
 }: {
+  render?: (form: ReactNode) => ReactNode;
   savedTimeZone?: string;
   signal: AbortSignal;
 }) {
@@ -101,12 +103,15 @@ export function TimeZoneForm({
       ? "Couldn’t confirm your time zone was saved. Try again."
       : error;
 
-  return (
-    <form className="space-y-2" onSubmit={save} noValidate>
+  // Keep the form state mounted when the settings dialog closes for a session check.
+  const form = (
+    <form className="space-y-3.5" onSubmit={save} noValidate>
       {!savedTimeZone && suggestion && (
-        <p>Confirm your browser’s time zone or choose another.</p>
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          Confirm your browser’s time zone or choose another.
+        </p>
       )}
-      <label className="block font-medium" htmlFor={inputId}>
+      <label className="mb-1.5 block font-medium text-sm" htmlFor={inputId}>
         Time zone
       </label>
       <Input
@@ -132,17 +137,24 @@ export function TimeZoneForm({
         ))}
       </datalist>
       {fieldError && (
-        <p id={fieldErrorId} role="alert">
+        <p className="feedback" id={fieldErrorId} role="alert">
           {fieldError}
         </p>
       )}
-      {formError && <p role="alert">{formError}</p>}
+      {formError && (
+        <p className="feedback" role="alert">
+          {formError}
+        </p>
+      )}
       {savedTimeZone !== undefined && saveResult === "confirmed" && (
-        <p role="status">Time zone saved.</p>
+        <p className="feedback" role="status">
+          Time zone saved.
+        </p>
       )}
       <Button type="submit" disabled={pending}>
         {pending ? "Saving time zone…" : "Save time zone"}
       </Button>
     </form>
   );
+  return render ? render(form) : form;
 }

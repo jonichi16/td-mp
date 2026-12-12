@@ -1,34 +1,81 @@
 @import "tailwindcss";
 
 @theme inline {
+  --font-sans: var(--font-geist-sans), system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
   --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-subtle: var(--subtle);
+  --color-timer: var(--timer);
   --color-foreground: var(--foreground);
   --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
   --color-primary-foreground: var(--primary-foreground);
+  --color-accent-ink: var(--accent-ink);
+  --color-line: var(--line);
   --color-input: var(--input);
   --color-muted-foreground: var(--muted-foreground);
   --color-ring: var(--ring);
+  --color-danger: var(--danger);
+  --color-danger-surface: var(--danger-surface);
 }
 
 :root {
-  --background: var(--color-white);
-  --foreground: var(--color-slate-950);
-  --primary: var(--color-slate-900);
-  --primary-foreground: var(--color-white);
-  --input: var(--color-slate-400);
-  --muted-foreground: var(--color-slate-600);
-  --ring: var(--color-slate-600);
+  color-scheme: light;
+  --background: #f6f7f3;
+  --surface: #fff;
+  --subtle: #f3f5f0;
+  --timer: #edf4eb;
+  --foreground: #1a251d;
+  --primary: #285b40;
+  --primary-hover: #204a34;
+  --primary-foreground: #fff;
+  --accent-ink: #285b40;
+  --line: #dbe1d8;
+  --input: #89968b;
+  --muted-foreground: #566259;
+  --ring: #3d7654;
+  --danger: #a22926;
+  --danger-surface: #fff0ee;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --background: var(--color-slate-950);
-    --foreground: var(--color-slate-50);
-    --primary: var(--color-slate-100);
-    --primary-foreground: var(--color-slate-950);
-    --input: var(--color-slate-500);
-    --muted-foreground: var(--color-slate-400);
-    --ring: var(--color-slate-300);
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #141a16;
+  --surface: #1c241f;
+  --subtle: #222c25;
+  --timer: #202f25;
+  --foreground: #edf3ec;
+  --primary: #a8d3b1;
+  --primary-hover: #bde3c5;
+  --primary-foreground: #142a1b;
+  --accent-ink: #b4dbbe;
+  --line: #36453a;
+  --input: #77887b;
+  --muted-foreground: #aebbb1;
+  --ring: #a8d3b1;
+  --danger: #ffb4ac;
+  --danger-surface: #392622;
+}
+
+@layer components {
+  .app-container {
+    @apply mx-auto w-full max-w-6xl px-4 sm:px-8;
+  }
+
+  .app-link {
+    @apply rounded-sm font-medium text-accent-ink underline decoration-accent-ink/50 underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring;
+  }
+
+  .form-control {
+    @apply block min-h-11 w-full min-w-0 rounded-md border border-input bg-surface px-3 py-2 font-normal text-base transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-danger;
+  }
+
+  .feedback {
+    @apply rounded-md border border-line bg-subtle px-3 py-2 text-sm leading-relaxed text-foreground;
+  }
+
+  .feedback[role="alert"] {
+    @apply border-danger/25 bg-danger-surface text-danger;
   }
 }

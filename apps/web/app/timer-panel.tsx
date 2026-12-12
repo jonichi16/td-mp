@@ -1,5 +1,6 @@
 "use client";
 
+import { PlayIcon, SquareIcon } from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
@@ -23,6 +24,9 @@ import type { TrackingStore } from "./tracking-store";
 type TimerSnapshot = CurrentTimer & { observedAt: number };
 
 type WriteFeedback = { role: "status" | "alert"; message: string };
+
+const elapsedStyle =
+  "block wrap-anywhere font-mono font-medium text-[clamp(1.875rem,9vw,2.75rem)] tabular-nums leading-none tracking-[-0.075em]";
 
 export function TimerPanel({
   signal,
@@ -71,6 +75,7 @@ export function TimerPanel({
   }, [signal, status, writing]);
 
   const running = snapshot?.runningTimer;
+  const stopping = pending ? pending.kind === "Stop" : Boolean(running);
   const actionLabel = pending
     ? `Retry ${pending.kind}`
     : running
@@ -172,58 +177,83 @@ export function TimerPanel({
   return (
     <section
       aria-labelledby="timer-heading"
-      className="space-y-3 rounded-lg border border-input p-4"
+      className="min-w-0 space-y-4 rounded-xl border border-line bg-timer p-5 sm:p-6"
     >
-      <h3 className="font-semibold" id="timer-heading">
+      <h2 className="font-semibold text-xl tracking-tight" id="timer-heading">
         Timer
-      </h3>
-      <div className="grid grid-cols-[1fr_7rem] items-center gap-3">
-        <div className="flex flex-wrap items-baseline gap-x-2">
-          {snapshot ? (
-            <>
-              {running ? (
-                <ElapsedTime
-                  baseline={
-                    Date.parse(snapshot.serverNow) -
-                    Date.parse(running.startedAt)
-                  }
-                  observedAt={snapshot.observedAt}
-                />
-              ) : (
-                <span
-                  aria-label="Elapsed time"
-                  className="font-mono text-xl tabular-nums"
-                  role="timer"
-                >
-                  00:00:00
-                </span>
-              )}
-              <span className="text-muted-foreground text-sm">
-                {running ? "Running" : "Stopped"}
+      </h2>
+      <div className="min-h-20 space-y-2.5 py-1">
+        {snapshot ? (
+          <>
+            {running ? (
+              <ElapsedTime
+                baseline={
+                  Date.parse(snapshot.serverNow) - Date.parse(running.startedAt)
+                }
+                observedAt={snapshot.observedAt}
+              />
+            ) : (
+              <span
+                aria-label="Elapsed time"
+                className={elapsedStyle}
+                role="timer"
+              >
+                00:00:00
               </span>
-            </>
-          ) : (
-            <span className="text-muted-foreground text-sm">
-              {refreshing ? "Loading Timer…" : "Timer status unavailable"}
-            </span>
-          )}
-        </div>
-        <div className="[&>button]:w-full [&>button[aria-disabled=true]]:cursor-not-allowed [&>button[aria-disabled=true]]:opacity-50">
-          <Button aria-disabled={disabled} onClick={submit} ref={actionButton}>
-            {writing
-              ? pending?.kind === "Stop"
-                ? "Stopping…"
-                : "Starting…"
-              : actionLabel}
-          </Button>
-        </div>
+            )}
+            <p
+              className={`flex items-center gap-2 text-sm ${running ? "font-medium text-accent-ink" : "text-muted-foreground"}`}
+            >
+              <span
+                aria-hidden="true"
+                className="size-2 rounded-full bg-current"
+              />
+              {running ? "Running" : "Stopped"}
+            </p>
+          </>
+        ) : (
+          <p className="text-muted-foreground text-sm" role="status">
+            {refreshing ? "Loading Timer…" : "Timer status unavailable"}
+          </p>
+        )}
       </div>
-      {feedback && <p role={feedback.role}>{feedback.message}</p>}
-      {!online && <p role="status">Reconnect to start or stop the Timer.</p>}
+      <Button
+        aria-disabled={disabled}
+        className="w-full"
+        onClick={submit}
+        ref={actionButton}
+      >
+        {stopping ? (
+          <SquareIcon aria-hidden="true" fill="currentColor" size={14} />
+        ) : (
+          <PlayIcon aria-hidden="true" fill="currentColor" size={16} />
+        )}
+        {writing
+          ? pending?.kind === "Stop"
+            ? "Stopping…"
+            : "Starting…"
+          : actionLabel}
+      </Button>
+      {feedback && (
+        <p className="feedback" role={feedback.role}>
+          {feedback.message}
+        </p>
+      )}
+      {!online && (
+        <p className="feedback" role="status">
+          Reconnect to start or stop the Timer.
+        </p>
+      )}
       {refreshFailed && (
         <div className="space-y-2">
-          <p role="status">Couldn’t refresh the Timer.</p>
-          <Button disabled={!online || refreshing} onClick={refresh}>
+          <p className="text-muted-foreground text-sm" role="status">
+            Couldn’t refresh the Timer.
+          </p>
+          <Button
+            disabled={!online || refreshing}
+            onClick={refresh}
+            variant="outline"
+          >
             Retry refresh
           </Button>
         </div>
@@ -301,11 +331,7 @@ function ElapsedTime({
     Math.max(0, baseline + Math.max(0, now - observedAt)) / 1_000,
   );
   return (
-    <span
-      className="font-mono text-xl tabular-nums"
-      role="timer"
-      aria-label="Elapsed time"
-    >
+    <span className={elapsedStyle} role="timer" aria-label="Elapsed time">
       {formatDuration(seconds)}
     </span>
   );

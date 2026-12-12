@@ -1,14 +1,23 @@
 import Link from "next/link";
+import { AccountScreen } from "../../components/account-screen";
+import { AppHeader } from "../../components/app-header";
 import { PasswordResetRequestForm } from "../account-link-request-form";
 
 export default function ForgotPassword() {
   return (
-    <main className="mx-auto max-w-lg space-y-5 p-8">
-      <h1 className="font-semibold text-3xl">Reset your password</h1>
-      <PasswordResetRequestForm />
-      <Link className="block underline" href="/sign-in">
-        Sign in
-      </Link>
-    </main>
+    <>
+      <AppHeader linkToHome />
+      <AccountScreen
+        title="Reset your password"
+        description="Request a reset link using the email address for your Account."
+      >
+        <PasswordResetRequestForm />
+        <p className="border-line border-t pt-4 text-sm">
+          <Link className="app-link" href="/sign-in">
+            Sign in
+          </Link>
+        </p>
+      </AccountScreen>
+    </>
   );
 }

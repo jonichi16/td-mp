@@ -1,13 +1,15 @@
 "use client";
 
-import Link from "next/link";
-import { useId, useState } from "react";
+import { useState } from "react";
+import { AccountScreen } from "../components/account-screen";
+import { AppHeader } from "../components/app-header";
 import { Button } from "../components/ui/button";
 import { readProblem, type Session, signOut } from "../lib/session";
-import { SignupForm } from "./account-link-request-form";
+import { AccountSettings } from "./account-settings";
 import { HistoryPanel } from "./history-panel";
 import { useBrowserSession } from "./session-boundary";
 import { SessionCheck } from "./session-check";
+import { SignupScreen } from "./signup-screen";
 import { TimeZoneForm } from "./time-zone-form";
 import { TimerPanel } from "./timer-panel";
 import { createTrackingStore } from "./tracking-store";
@@ -15,19 +17,33 @@ import { createTrackingStore } from "./tracking-store";
 export function SessionView() {
   const { session, account, status } = useBrowserSession();
 
+  if (session?.state === "signedOut") {
+    return (
+      <>
+        <AppHeader />
+        <SignupScreen>
+          <SessionCheck />
+          {status === "available" && (
+            <p className="sr-only" role="status">
+              You’re signed out.
+            </p>
+          )}
+        </SignupScreen>
+      </>
+    );
+  }
+
   return (
     <>
-      <SessionCheck />
-      {session?.state === "signedOut" && (
+      {status !== "available" && (
         <>
-          {status === "available" && <p role="status">You’re signed out.</p>}
-          <Link className="block underline" href="/sign-in">
-            Sign in
-          </Link>
-          <SignupForm />
+          <AppHeader pending />
+          <AccountScreen>
+            <SessionCheck />
+          </AccountScreen>
         </>
       )}
-      {session && session.state !== "signedOut" && account && (
+      {session && account && (
         <div hidden={status !== "available"}>
           <PrivateAccount
             key={account.revision}
@@ -51,8 +67,6 @@ function PrivateAccount({
     useBrowserSession();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const settingsId = useId();
 
   async function leaveAccount() {
     setError("");
@@ -80,37 +94,45 @@ function PrivateAccount({
     }
   }
 
-  return (
-    <section className="space-y-2">
-      <h2 className="font-semibold text-xl">
-        {session.state === "setupRequired"
-          ? "Set up your time zone"
-          : "Time tracking"}
-      </h2>
-      <p>{session.email}</p>
-      {session.state === "setupRequired" ? (
-        <TimeZoneForm signal={signal} />
-      ) : (
-        <>
-          <Button
-            aria-controls={settingsId}
-            aria-expanded={settingsOpen}
-            onClick={() => setSettingsOpen(!settingsOpen)}
-            variant="outline"
-          >
-            Account settings
-          </Button>
-          <div className="max-w-sm" hidden={!settingsOpen} id={settingsId}>
-            <TimeZoneForm savedTimeZone={session.timeZone} signal={signal} />
-          </div>
-          <TrackingScreen signal={signal} timeZone={session.timeZone} />
-        </>
+  const signOutControls = (
+    <div className="space-y-2 border-line border-t pt-4">
+      {error && (
+        <p className="feedback" role="alert">
+          {error}
+        </p>
       )}
-      {error && <p role="alert">{error}</p>}
-      <Button disabled={pending} onClick={leaveAccount}>
+      <Button disabled={pending} onClick={leaveAccount} variant="outline">
         {pending ? "Signing out…" : "Sign out"}
       </Button>
-    </section>
+    </div>
+  );
+
+  if (session.state === "setupRequired") {
+    return (
+      <>
+        <AppHeader />
+        <AccountScreen
+          title="Set up your time zone"
+          description={session.email}
+        >
+          <TimeZoneForm signal={signal} />
+          {signOutControls}
+        </AccountScreen>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <AccountSettings
+        email={session.email}
+        signal={signal}
+        timeZone={session.timeZone}
+      >
+        {signOutControls}
+      </AccountSettings>
+      <TrackingScreen signal={signal} timeZone={session.timeZone} />
+    </>
   );
 }
 
@@ -123,15 +145,14 @@ function TrackingScreen({
 }) {
   const [store] = useState(createTrackingStore);
   return (
-    <>
-      <p>{timeZone}</p>
-      <div
-        className="grid items-start gap-4 lg:grid-cols-[minmax(0,19rem)_minmax(0,1fr)]"
-        data-layout="tracking"
-      >
+    <main className="app-container space-y-5 py-6 sm:space-y-6 sm:py-9">
+      <h1 className="font-semibold text-3xl tracking-tight sm:text-[2.125rem]">
+        Time tracking
+      </h1>
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] lg:gap-6">
         <TimerPanel signal={signal} store={store} />
         <HistoryPanel signal={signal} store={store} timeZone={timeZone} />
       </div>
-    </>
+    </main>
   );
 }

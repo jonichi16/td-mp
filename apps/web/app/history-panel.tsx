@@ -1,6 +1,14 @@
 "use client";
 
 import {
+  CalendarDaysIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  GlobeIcon,
+  PencilIcon,
+  Trash2Icon,
+} from "lucide-react";
+import {
   type RefObject,
   useCallback,
   useEffect,
@@ -155,12 +163,12 @@ export function HistoryPanel({
   return (
     <section
       aria-labelledby="history-heading"
-      className="min-w-0 space-y-3 rounded-lg border border-input p-4"
+      className="min-w-0 rounded-xl border border-line bg-surface"
       ref={history}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <h3
-          className="font-semibold"
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5">
+        <h2
+          className="rounded-sm font-semibold text-xl tracking-tight focus:outline-2 focus:outline-offset-4 focus:outline-ring"
           id="history-heading"
           onBlur={() => {
             savedEditFocus.current = undefined;
@@ -169,15 +177,20 @@ export function HistoryPanel({
           tabIndex={-1}
         >
           History
-        </h3>
+        </h2>
         <div className="space-y-1">
           <AddMissedTime signal={signal} store={store} timeZone={timeZone} />
         </div>
       </div>
-      {editConfirmation && <p role="status">{editConfirmation}</p>}
+      {editConfirmation && (
+        <p className="feedback mx-4 mb-3 sm:mx-5" role="status">
+          {editConfirmation}
+        </p>
+      )}
       {edit && !edit.open && (
         <Button
           aria-haspopup="dialog"
+          className="mx-4 mb-3 sm:mx-5"
           onClick={(event) => resumeEdit(event.currentTarget)}
         >
           Resume edit
@@ -197,6 +210,7 @@ export function HistoryPanel({
       {Array.from(deleteChecks.values(), (submission) => (
         <Button
           aria-haspopup="dialog"
+          className="mx-4 mb-3 sm:mx-5"
           disabled={deletePending}
           key={submission.entry.entryId}
           onClick={(event) => openDelete(submission, event.currentTarget)}
@@ -283,32 +297,53 @@ function HistoryContents({
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          aria-label="Previous day"
-          disabled={!date || date <= "0001-01-01"}
-          onClick={() => select(shiftDay(date, -1))}
-        >
-          Previous
-        </Button>
-        <div className="min-w-32 basis-40 grow">
-          <Input
-            aria-label="History date"
-            type="date"
-            min="0001-01-01"
-            max={today}
-            value={date}
-            disabled={!today}
-            onChange={(event) => select(event.currentTarget.value)}
-          />
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-line border-y bg-subtle px-4 py-3.5 sm:px-5">
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex gap-1.5">
+            <Button
+              aria-label="Previous day"
+              disabled={!date || date <= "0001-01-01"}
+              onClick={() => select(shiftDay(date, -1))}
+              size="icon"
+              title="Previous day"
+              variant="outline"
+            >
+              <ChevronLeftIcon aria-hidden="true" size={18} />
+            </Button>
+            <Input
+              aria-label="History date"
+              className="w-38"
+              type="date"
+              min="0001-01-01"
+              max={today}
+              value={date}
+              disabled={!today}
+              onChange={(event) => select(event.currentTarget.value)}
+            />
+            <Button
+              aria-label="Next day"
+              disabled={!date || !today || date >= today}
+              onClick={() => select(shiftDay(date, 1))}
+              size="icon"
+              title="Next day"
+              variant="outline"
+            >
+              <ChevronRightIcon aria-hidden="true" size={18} />
+            </Button>
+          </div>
+          <p className="flex items-center gap-1.5 wrap-anywhere text-muted-foreground text-xs">
+            <GlobeIcon aria-hidden="true" className="shrink-0" size={13} />
+            <span>{timeZone}</span>
+          </p>
         </div>
-        <Button
-          aria-label="Next day"
-          disabled={!date || !today || date >= today}
-          onClick={() => select(shiftDay(date, 1))}
-        >
-          Next
-        </Button>
+        {day && (
+          <p className="flex w-full items-baseline justify-between gap-2 text-sm sm:block sm:w-auto sm:text-right">
+            <span className="block text-muted-foreground">Daily total</span>
+            <strong className="block font-mono font-semibold text-2xl tabular-nums tracking-tight">
+              {formatDuration(Math.floor(day.totalMicros / 1_000_000))}
+            </strong>
+          </p>
+        )}
       </div>
       {day ? (
         <HistoryDayView
@@ -320,19 +355,24 @@ function HistoryContents({
           timeZone={timeZone}
         />
       ) : failed ? (
-        <div className="space-y-2">
-          <p role="alert">Couldn’t load history.</p>
+        <div className="space-y-3 p-4 sm:p-5">
+          <p className="feedback" role="alert">
+            Couldn’t load history.
+          </p>
           <Button
             onClick={() => {
               heading.current?.focus();
               retry();
             }}
+            variant="outline"
           >
             Retry refresh
           </Button>
         </div>
       ) : (
-        <p role="status">Loading history…</p>
+        <p className="p-5 text-muted-foreground text-sm" role="status">
+          Loading history…
+        </p>
       )}
     </>
   );
@@ -487,67 +527,67 @@ function HistoryDayView({
     return date === day.date ? time : `${date} ${time}`;
   }
 
-  return (
-    <>
-      <p className="flex flex-wrap items-baseline gap-x-3">
-        <span>Daily total</span>
-        <strong className="font-mono text-xl tabular-nums">
-          {formatDuration(Math.floor(day.totalMicros / 1_000_000))}
-        </strong>
-      </p>
-      {day.portions.length === 0 ? (
-        <p className="text-muted-foreground">No Time Entries for this day.</p>
-      ) : (
-        <ul className="divide-y divide-input">
-          {day.portions.map(({ startAt, endAt, durationMicros, timeEntry }) => (
-            <li
-              className="flex flex-wrap items-baseline justify-between gap-x-4 py-3"
-              key={`${timeEntry.entryId}-${startAt}`}
+  return day.portions.length === 0 ? (
+    <div className="flex min-h-44 flex-col items-center justify-center gap-3 px-4 py-6 text-center text-muted-foreground">
+      <span className="grid size-10 place-items-center rounded-md bg-subtle">
+        <CalendarDaysIcon aria-hidden="true" size={19} />
+      </span>
+      <p className="text-sm">No Time Entries for this day.</p>
+    </div>
+  ) : (
+    <ul className="divide-y divide-line px-4 sm:px-5">
+      {day.portions.map(({ startAt, endAt, durationMicros, timeEntry }) => (
+        <li
+          className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 py-2 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:gap-x-3"
+          key={`${timeEntry.entryId}-${startAt}`}
+        >
+          <div className="row-span-2 min-w-0 py-1 sm:row-span-1">
+            <p className="wrap-anywhere font-medium text-sm">
+              {timeEntry.description || "Time Entry"}
+            </p>
+            <p className="mt-0.5 wrap-anywhere text-muted-foreground text-xs">
+              {formatEndpoint(startAt)} to {formatEndpoint(endAt)}
+            </p>
+          </div>
+          <strong className="justify-self-end font-mono font-medium text-sm tabular-nums">
+            {formatDuration(Math.floor(durationMicros / 1_000_000))}
+          </strong>
+          <div className="flex justify-self-end">
+            <Button
+              aria-haspopup="dialog"
+              aria-label={`Edit ${timeEntry.description || "Time Entry"}`}
+              data-edit-entry-id={timeEntry.entryId}
+              data-edit-portion-start={startAt}
+              disabled={Boolean(
+                editPending && editPending !== timeEntry.entryId,
+              )}
+              onClick={(event) =>
+                openEdit(timeEntry, event.currentTarget, day.date)
+              }
+              size="icon"
+              title="Edit"
+              variant="ghost"
             >
-              <div className="min-w-0">
-                <p className="wrap-anywhere font-medium">
-                  {timeEntry.description || "Time Entry"}
-                </p>
-                <p className="text-muted-foreground text-sm">
-                  {formatEndpoint(startAt)} to {formatEndpoint(endAt)}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <strong className="font-mono tabular-nums">
-                  {formatDuration(Math.floor(durationMicros / 1_000_000))}
-                </strong>
-                <Button
-                  aria-haspopup="dialog"
-                  aria-label={`Edit ${timeEntry.description || "Time Entry"}`}
-                  data-edit-entry-id={timeEntry.entryId}
-                  data-edit-portion-start={startAt}
-                  disabled={Boolean(
-                    editPending && editPending !== timeEntry.entryId,
-                  )}
-                  onClick={(event) =>
-                    openEdit(timeEntry, event.currentTarget, day.date)
-                  }
-                  variant="outline"
-                >
-                  Edit
-                </Button>
-                <Button
-                  aria-haspopup="dialog"
-                  aria-label={`Delete ${timeEntry.description || "Time Entry"}`}
-                  disabled={deletePending}
-                  onClick={(event) =>
-                    openDelete(timeEntry, event.currentTarget, day.date)
-                  }
-                  variant="outline"
-                >
-                  Delete
-                </Button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-    </>
+              <PencilIcon aria-hidden="true" size={17} />
+            </Button>
+            <Button
+              aria-haspopup="dialog"
+              aria-label={`Delete ${timeEntry.description || "Time Entry"}`}
+              disabled={deletePending}
+              onClick={(event) =>
+                openDelete(timeEntry, event.currentTarget, day.date)
+              }
+              className="hover:bg-danger-surface hover:text-danger"
+              size="icon"
+              title="Delete"
+              variant="ghost"
+            >
+              <Trash2Icon aria-hidden="true" size={17} />
+            </Button>
+          </div>
+        </li>
+      ))}
+    </ul>
   );
 }
 
