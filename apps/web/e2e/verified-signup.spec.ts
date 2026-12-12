@@ -817,6 +817,10 @@ async function activateTimerWithKeyboard(
   const button = page.getByRole("button", { name: action, exact: true });
   await expect(button).toBeEnabled();
   await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("button", { name: "Account settings" }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(button).toBeFocused();
   await page.keyboard.press("Enter");
   try {
