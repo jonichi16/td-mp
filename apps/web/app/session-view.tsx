@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Button } from "../components/ui/button";
 import { readProblem, type Session, signOut } from "../lib/session";
 import { SignupForm } from "./account-link-request-form";
@@ -51,6 +51,8 @@ function PrivateAccount({
     useBrowserSession();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsId = useId();
 
   async function leaveAccount() {
     setError("");
@@ -89,7 +91,20 @@ function PrivateAccount({
       {session.state === "setupRequired" ? (
         <TimeZoneForm signal={signal} />
       ) : (
-        <TrackingScreen signal={signal} timeZone={session.timeZone} />
+        <>
+          <Button
+            aria-controls={settingsId}
+            aria-expanded={settingsOpen}
+            onClick={() => setSettingsOpen(!settingsOpen)}
+            variant="outline"
+          >
+            Account settings
+          </Button>
+          <div className="max-w-sm" hidden={!settingsOpen} id={settingsId}>
+            <TimeZoneForm savedTimeZone={session.timeZone} signal={signal} />
+          </div>
+          <TrackingScreen signal={signal} timeZone={session.timeZone} />
+        </>
       )}
       {error && <p role="alert">{error}</p>}
       <Button disabled={pending} onClick={leaveAccount}>

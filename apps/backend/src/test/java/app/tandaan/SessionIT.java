@@ -1175,8 +1175,17 @@ class SessionIT {
             String email = "history-offsets@example.com";
             var account = readyAccount(client, email);
             UUID accountId = accountId(database, email);
+            assertThat(setTimeZone(client, account, "Etc/UTC").statusCode()).isEqualTo(200);
+            var recorded = trackingJsonResponse(client.send(addEntry(account, missedEntry(UUID.randomUUID(), "Etc/UTC",
+                "2010-11-07T02:29:00", "2010-11-07T03:31:00")), HttpResponse.BodyHandlers.ofString()));
+            var repeated = recorded.required("timeEntryId");
+            var before = trackingJsonResponse(trackingAccess(client, account, "/api/history?through=2010-11-07"))
+                .required("days").required(0);
+            assertThat(before.required("totalMicros").asLong()).isEqualTo(3_720_000_000L);
+            assertThat(before.required("portions").size()).isEqualTo(1);
+            var original = before.required("portions").required(0).required("timeEntry");
+
             assertThat(setTimeZone(client, account, "America/St_Johns").statusCode()).isEqualTo(200);
-            UUID repeated = seedEntry(database, accountId, "2010-11-07T02:29:00Z", "2010-11-07T03:31:00Z", "Recurring");
             var page = trackingJsonResponse(trackingAccess(client, account, "/api/history?through=2010-11-13"));
             assertThat(page.required("next").required("through").asString()).isEqualTo("2010-11-06");
             var recurring = page.required("days").required(6);
@@ -1189,7 +1198,8 @@ class SessionIT {
             assertThat(portions.required(1).required("endAt").asString()).isEqualTo("2010-11-07T02:31:00Z");
             assertThat(portions.required(1).required("durationMicros").asLong()).isEqualTo(60_000_000L);
             for (var portion : portions) {
-                assertThat(portion.required("timeEntry").required("entryId").asString()).isEqualTo(repeated.toString());
+                assertThat(portion.required("timeEntry").required("entryId")).isEqualTo(repeated);
+                assertThat(portion.required("timeEntry")).isEqualTo(original);
             }
             var older = trackingJsonResponse(trackingAccess(client, account, "/api/history?through=2010-11-06"));
             assertThat(older.required("next").isNull()).isTrue();

@@ -79,6 +79,7 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
   const csrf = useRef<string>(undefined);
   const pending = useRef<AbortController>(undefined);
   const channel = useRef<BroadcastChannel>(undefined);
+  const uncertainTimeZoneSave = useRef<AbortSignal>(undefined);
 
   const applySession = useCallback((session: Session) => {
     const email = session.state === "signedOut" ? undefined : session.email;
@@ -113,6 +114,15 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
         applySession(result.session);
         if (result.token !== undefined) csrf.current = result.token;
         setStatus("available");
+        const uncertainSave = uncertainTimeZoneSave.current;
+        uncertainTimeZoneSave.current = undefined;
+        if (
+          uncertainSave &&
+          !uncertainSave.aborted &&
+          result.session.state === "ready"
+        ) {
+          channel.current?.postMessage(authChanged);
+        }
         return result;
       } catch (error) {
         if (request.signal.aborted) return;
@@ -179,13 +189,11 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
     if (saved) {
       setTimeZoneSaveConfirmed(true);
       channel.current?.postMessage(authChanged);
+    } else {
+      uncertainTimeZoneSave.current = signal;
     }
     // Another tab can change the zone before this tab receives its save response.
-    const current = await refreshSession();
-    if (!saved && !signal.aborted && current?.state === "ready") {
-      channel.current?.postMessage(authChanged);
-    }
-    return current;
+    return refreshSession();
   }
 
   async function recoverCsrf(

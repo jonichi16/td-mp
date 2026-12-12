@@ -475,6 +475,54 @@ test("ignores a History response superseded by a date-picker selection", async (
   expect(history.queryByText("Reading")).toBeNull();
 });
 
+test("restarts History when a continuation is still loading in the previous zone", async () => {
+  const requested = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<void>();
+  const earlier = "2025-12-08";
+  const newToday = "2025-12-14";
+  let zone = session.timeZone;
+  const view = renderTracking(
+    async (config) => {
+      if (config.params.timeZone === "Etc/UTC") {
+        expect(config.params.through).toBeUndefined();
+        return response(config, { ...emptyPage(newToday), timeZone: zone });
+      }
+      if (config.params.through === earlier) {
+        requested.resolve();
+        await delayed.promise;
+        return response(config, {
+          ...emptyPage(earlier),
+          days: [
+            { date: earlier, totalMicros: 750_000, portions: [portion] },
+            ...emptyPage(earlier).days.slice(1),
+          ],
+        });
+      }
+      return response(config, {
+        ...emptyPage(through),
+        next: { through: earlier, timeZone: zone },
+      });
+    },
+    undefined,
+    () => zone,
+  );
+  const history = within(await view.findByRole("region", { name: "History" }));
+  await history.findByText("No Time Entries for this day.");
+  const date = history.getByLabelText("History date");
+  fireEvent.change(date, { target: { value: earlier } });
+  await requested.promise;
+
+  zone = "Etc/UTC";
+  fireEvent.focus(window);
+  await waitFor(() => expect(date).not.toBeInTheDocument());
+  expect(
+    await history.findByText("No Time Entries for this day."),
+  ).toBeVisible();
+  await act(async () => delayed.resolve());
+  expect(history.getByLabelText("History date")).toHaveValue(newToday);
+  expect(history.queryByText("Reading")).toBeNull();
+});
+
 test("reports an already absent Time Entry even when refreshing History fails", async () => {
   let deleted = false;
   let failRefresh = true;

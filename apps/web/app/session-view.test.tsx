@@ -136,6 +136,62 @@ test("keeps the newer session when an earlier time-zone save response arrives la
   expect(tab.queryByText(saved.timeZone)).toBeNull();
 });
 
+test("changes the saved time zone from Account settings", async () => {
+  const ready = {
+    ...account,
+    state: "ready",
+    timeZone: "Asia/Manila",
+  } satisfies ReadySession;
+  const updated = { ...ready, timeZone: "America/New_York" };
+  vi.mocked(getSession).mockResolvedValue(ready);
+  vi.mocked(getCsrf).mockResolvedValue({ session: ready, token: "csrf" });
+  vi.mocked(updateTimeZone).mockImplementation(async () => {
+    vi.mocked(getSession).mockResolvedValue(updated);
+    return updated;
+  });
+
+  const tab = renderTab();
+  fireEvent.click(await tab.findByRole("button", { name: "Account settings" }));
+  const zone = tab.getByLabelText("Time zone");
+  expect(zone).toHaveValue(ready.timeZone);
+  fireEvent.change(zone, { target: { value: updated.timeZone } });
+  fireEvent.click(tab.getByRole("button", { name: "Save time zone" }));
+
+  expect(await tab.findByText("Time zone saved.")).toBeVisible();
+  expect(tab.getByLabelText("Time zone")).toHaveValue(updated.timeZone);
+  expect(tab.getByText(updated.timeZone)).toBeVisible();
+});
+
+test("confirms a lost settings save after retrying the session check", async () => {
+  const ready = {
+    ...account,
+    state: "ready",
+    timeZone: "Asia/Manila",
+  } satisfies ReadySession;
+  const updated = { ...ready, timeZone: "America/New_York" };
+  vi.mocked(getSession).mockResolvedValue(ready);
+  vi.mocked(getCsrf).mockResolvedValue({ session: ready, token: "csrf" });
+  vi.mocked(updateTimeZone).mockImplementation(async () => {
+    vi.mocked(getSession)
+      .mockRejectedValueOnce(new Error("Session service unavailable"))
+      .mockResolvedValue(updated);
+    throw new Error("Save response was interrupted");
+  });
+
+  const tab = renderTab();
+  fireEvent.click(await tab.findByRole("button", { name: "Account settings" }));
+  fireEvent.change(tab.getByLabelText("Time zone"), {
+    target: { value: updated.timeZone },
+  });
+  fireEvent.click(tab.getByRole("button", { name: "Save time zone" }));
+  fireEvent.click(
+    await tab.findByRole("button", { name: "Check session again" }),
+  );
+
+  expect(await tab.findByText("Time zone saved.")).toBeVisible();
+  expect(tab.getByText(updated.timeZone)).toBeVisible();
+});
+
 test("keeps a confirmed time-zone save visible when its session refresh fails", async () => {
   const saved = {
     ...account,

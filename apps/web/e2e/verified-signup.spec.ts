@@ -1290,3 +1290,105 @@ test("edits an overnight Time Entry from History and updates both Daily Totals",
   await expect(date).toHaveValue("2020-04-08");
   await expect(history.getByText("00:40:00", { exact: true })).toHaveCount(2);
 });
+
+test("restarts History and preserves an open edit after a time zone settings save", async ({
+  context,
+  page,
+  request,
+}) => {
+  await createAccount(
+    page,
+    request,
+    "saved-zone-browser@example.com",
+    "Watch the stars above the pine trees",
+  );
+  await page.getByLabel("Time zone", { exact: true }).fill("Etc/UTC");
+  await page.getByRole("button", { name: "Save time zone" }).click();
+
+  const history = page.getByRole("region", { name: "History" });
+  const date = history.getByLabel("History date");
+  await expect(date).not.toBeEmpty();
+  await date.fill("2021-11-07");
+  await history.getByRole("button", { name: "Add missed time" }).click();
+  const add = page.getByRole("dialog", { name: "Add missed time" });
+  await add.getByLabel("Start", { exact: true }).fill("2021-11-07T03:30");
+  await add.getByLabel("End", { exact: true }).fill("2021-11-07T07:30");
+  await add.getByLabel("Description (optional)").fill("Night watch");
+  await add.getByRole("button", { name: "Save Time Entry" }).click();
+  await expect(history.getByText("04:00:00", { exact: true })).toHaveCount(2);
+
+  const settings = await context.newPage();
+  await settings.goto("/");
+  const settingsHistory = settings.getByRole("region", { name: "History" });
+  const settingsDate = settingsHistory.getByLabel("History date");
+  await expect(settingsDate).not.toBeEmpty();
+  await settingsDate.fill("2021-11-07");
+  await expect(settingsHistory.getByText("Night watch")).toBeVisible();
+
+  await history.getByRole("button", { name: "Edit Night watch" }).click();
+  const edit = page.getByRole("dialog", { name: "Edit Time Entry" });
+  const start = edit.getByLabel("Start", { exact: true });
+  const description = edit.getByLabel("Description (optional)");
+  await start.fill("2021-11-07T03:45");
+  await description.fill("Review the night watch");
+
+  await settings.getByRole("button", { name: "Account settings" }).click();
+  const zone = settings.getByLabel("Time zone", { exact: true });
+  await expect(zone).toHaveValue("Etc/UTC");
+  await zone.fill("Mars/Olympus");
+  const save = settings.getByRole("button", { name: "Save time zone" });
+  await save.click();
+  await expect(
+    settings.getByText("Choose a named IANA time zone."),
+  ).toBeVisible();
+  await expect(settingsDate).toHaveValue("2021-11-07");
+
+  await settings.route("**/api/account/time-zone", async (route) => {
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    await route.abort();
+  });
+  await zone.fill("America/New_York");
+  const restarted = settings.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      url.pathname === "/api/history" &&
+      url.searchParams.get("timeZone") === "America/New_York" &&
+      !url.searchParams.has("through")
+    );
+  });
+  await save.click();
+  await expect(
+    settings.getByText("Time zone saved.", { exact: true }),
+  ).toBeVisible();
+  const newPage = await (await restarted).json();
+  await expect(settingsDate).toHaveValue(newPage.through);
+  await expect(settingsHistory.getByText("Night watch")).toHaveCount(0);
+  await settingsDate.fill("2021-11-07");
+  await expect(
+    settingsHistory.getByText("03:30:00", { exact: true }),
+  ).toHaveCount(2);
+  await settingsHistory.getByRole("button", { name: "Previous day" }).click();
+  await expect(
+    settingsHistory.getByText("00:30:00", { exact: true }),
+  ).toHaveCount(2);
+
+  await expect(
+    edit.getByText(
+      "Review your draft in the saved time zone, America/New_York.",
+    ),
+  ).toBeVisible();
+  await expect(start).toHaveValue("2021-11-07T03:45");
+  await expect(edit.getByLabel("End", { exact: true })).toHaveValue(
+    "2021-11-07T02:30",
+  );
+  await expect(description).toHaveValue("Review the night watch");
+  await start.fill("2021-11-06T23:45");
+  await edit.getByRole("button", { name: "Save Time Entry" }).click();
+  await expect(
+    history.getByText("Time Entry saved.", { exact: true }),
+  ).toBeVisible();
+  await date.fill("2021-11-06");
+  await expect(history.getByText("Review the night watch")).toBeVisible();
+  await expect(history.getByText("00:15:00", { exact: true })).toHaveCount(2);
+});
