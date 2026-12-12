@@ -1178,7 +1178,7 @@ class SessionIT {
             assertThat(setTimeZone(client, account, "Etc/UTC").statusCode()).isEqualTo(200);
             var recorded = trackingJsonResponse(client.send(addEntry(account, missedEntry(UUID.randomUUID(), "Etc/UTC",
                 "2010-11-07T02:29:00", "2010-11-07T03:31:00")), HttpResponse.BodyHandlers.ofString()));
-            var repeated = recorded.required("timeEntryId");
+            var entryId = recorded.required("timeEntryId");
             var before = trackingJsonResponse(trackingAccess(client, account, "/api/history?through=2010-11-07"))
                 .required("days").required(0);
             assertThat(before.required("totalMicros").asLong()).isEqualTo(3_720_000_000L);
@@ -1198,7 +1198,7 @@ class SessionIT {
             assertThat(portions.required(1).required("endAt").asString()).isEqualTo("2010-11-07T02:31:00Z");
             assertThat(portions.required(1).required("durationMicros").asLong()).isEqualTo(60_000_000L);
             for (var portion : portions) {
-                assertThat(portion.required("timeEntry").required("entryId")).isEqualTo(repeated);
+                assertThat(portion.required("timeEntry").required("entryId")).isEqualTo(entryId);
                 assertThat(portion.required("timeEntry")).isEqualTo(original);
             }
             var older = trackingJsonResponse(trackingAccess(client, account, "/api/history?through=2010-11-06"));

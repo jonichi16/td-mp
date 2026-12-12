@@ -34,6 +34,10 @@ type WriteSession =
   | { state: "signedOut" }
   | { state: "signedIn"; accountSignal: AbortSignal };
 
+type TimeZoneUpdate =
+  | { saved: ReadySession }
+  | { onSessionRead: (session: Session) => void };
+
 type BrowserSession = {
   session: Session | undefined;
   account: AccountScope | undefined;
@@ -45,8 +49,8 @@ type BrowserSession = {
   authenticationChanged: (result?: typeof signOutConfirmed) => void;
   reconcileTimeZoneUpdate: (
     signal: AbortSignal,
-    saved?: ReadySession,
-  ) => Promise<Session | undefined>;
+    update: TimeZoneUpdate,
+  ) => Promise<void>;
   recoverCsrf: (
     expectedSession: WriteSession,
     retryMessage: string,
@@ -79,7 +83,10 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
   const csrf = useRef<string>(undefined);
   const pending = useRef<AbortController>(undefined);
   const channel = useRef<BroadcastChannel>(undefined);
-  const uncertainTimeZoneSave = useRef<AbortSignal>(undefined);
+  const uncertainTimeZoneSave = useRef<{
+    signal: AbortSignal;
+    onSessionRead: (session: Session) => void;
+  }>(undefined);
 
   const applySession = useCallback((session: Session) => {
     const email = session.state === "signedOut" ? undefined : session.email;
@@ -116,12 +123,11 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
         setStatus("available");
         const uncertainSave = uncertainTimeZoneSave.current;
         uncertainTimeZoneSave.current = undefined;
-        if (
-          uncertainSave &&
-          !uncertainSave.aborted &&
-          result.session.state === "ready"
-        ) {
-          channel.current?.postMessage(authChanged);
+        if (uncertainSave && !uncertainSave.signal.aborted) {
+          uncertainSave.onSessionRead(result.session);
+          if (result.session.state === "ready") {
+            channel.current?.postMessage(authChanged);
+          }
         }
         return result;
       } catch (error) {
@@ -177,23 +183,26 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
 
   async function reconcileTimeZoneUpdate(
     signal: AbortSignal,
-    saved?: ReadySession,
+    update: TimeZoneUpdate,
   ) {
     if (
       activeAccount.current?.scope.signal !== signal ||
-      (saved && activeAccount.current.email !== saved.email)
+      ("saved" in update && activeAccount.current.email !== update.saved.email)
     ) {
       return;
     }
 
-    if (saved) {
+    if ("saved" in update) {
       setTimeZoneSaveConfirmed(true);
       channel.current?.postMessage(authChanged);
     } else {
-      uncertainTimeZoneSave.current = signal;
+      uncertainTimeZoneSave.current = {
+        signal,
+        onSessionRead: update.onSessionRead,
+      };
     }
     // Another tab can change the zone before this tab receives its save response.
-    return refreshSession();
+    await refreshSession();
   }
 
   async function recoverCsrf(
