@@ -18,6 +18,7 @@ import {
 } from "axios";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api } from "../lib/api";
+import type { HistoryPage } from "../lib/history";
 import { SessionBoundary } from "./session-boundary";
 import { SessionView } from "./session-view";
 
@@ -61,7 +62,7 @@ function renderTracking(
   history: AxiosAdapter,
   timer?: AxiosAdapter,
   timeZone = session.timeZone,
-  add?: AxiosAdapter,
+  timeEntry?: AxiosAdapter,
 ) {
   const readySession = { ...session, timeZone };
   api.defaults.adapter = async (config) => {
@@ -74,7 +75,9 @@ function renderTracking(
       return response(config, { runningTimer: null, serverNow: endAt });
     }
     if (config.url === "/history") return history(config);
-    if (add && config.url === "/time-entries") return add(config);
+    if (timeEntry && config.url?.startsWith("/time-entries")) {
+      return timeEntry(config);
+    }
     throw new Error(`Unexpected request to ${config.url}`);
   };
   const view = render(
@@ -142,7 +145,7 @@ test("opens on the saved-zone date and navigates to the previous Calendar Day", 
   expect(history.getByText("00:00:00")).toBeVisible();
 });
 
-function emptyPage(through: string) {
+function emptyPage(through: string): HistoryPage {
   const date = new Date(`${through}T00:00:00Z`);
   const days = Array.from({ length: 7 }, (_, index) => {
     const day = new Date(date);
@@ -468,3 +471,177 @@ test("ignores a History response superseded by a date-picker selection", async (
   expect(date).toHaveValue("2025-12-03");
   expect(history.queryByText("Reading")).toBeNull();
 });
+
+test("reports an already absent Time Entry even when refreshing History fails", async () => {
+  let deleted = false;
+  let failRefresh = true;
+  const requests: string[] = [];
+  const view = renderTracking(
+    async (config) => {
+      if (deleted && failRefresh) throw new Error("History unavailable");
+      const page = emptyPage(config.params.through ?? through);
+      if (!deleted) {
+        page.days[1] = {
+          date: page.days[1].date,
+          totalMicros: 750_000,
+          portions: [portion],
+        };
+      }
+      return response(config, page);
+    },
+    undefined,
+    session.timeZone,
+    async (config) => {
+      requests.push(config.method ?? "");
+      if (config.method === "delete") {
+        expect(config.headers.get("X-CSRF-TOKEN")).toBe("csrf-value");
+        expect(config.headers.get("If-Match")).toBe(portion.timeEntry.etag);
+        deleted = true;
+        throw new Error("Connection interrupted");
+      }
+      throw entryProblem(config, 404, "not-found");
+    },
+  );
+
+  const history = within(await view.findByRole("region", { name: "History" }));
+  await history.findByText("No Time Entries for this day.");
+  fireEvent.click(history.getByRole("button", { name: "Previous day" }));
+  fireEvent.click(
+    await history.findByRole("button", { name: "Delete Reading" }),
+  );
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Delete Time Entry?" }),
+  );
+  fireEvent.click(dialog.getByRole("button", { name: "Delete" }));
+
+  expect(
+    await history.findByText("Time Entry was already absent."),
+  ).toBeVisible();
+  expect(requests).toEqual(["delete", "get"]);
+  expect(history.getByLabelText("History date")).toHaveValue("2025-12-14");
+  expect(await history.findByRole("alert")).toHaveTextContent(
+    "Couldn’t load history.",
+  );
+  failRefresh = false;
+  fireEvent.click(history.getByRole("button", { name: "Retry refresh" }));
+
+  expect(
+    await history.findByText("No Time Entries for this day."),
+  ).toBeVisible();
+  expect(history.getByText("Time Entry was already absent.")).toBeVisible();
+  expect(history.getByRole("heading", { name: "History" })).toHaveFocus();
+});
+
+test.each([
+  {
+    changed: false,
+    firstReadFails: true,
+    name: "original tag after a failed read",
+  },
+  {
+    changed: true,
+    firstReadFails: false,
+    name: "new tag only after reviewing the changed entry",
+  },
+])(
+  "retries an interrupted delete with the $name",
+  async ({ changed, firstReadFails }) => {
+    const entry = portion.timeEntry;
+    const current = changed
+      ? { ...entry, etag: '"new-tag"', description: "Revised reading" }
+      : entry;
+    const requests: string[] = [];
+    let writes = 0;
+    let reads = 0;
+    const view = renderTracking(
+      async (config) => {
+        const page = emptyPage(config.params.through ?? through);
+        if (writes < 2) {
+          page.days[0] = {
+            date: through,
+            totalMicros: 750_000,
+            portions: [portion],
+          };
+        }
+        return response(config, page);
+      },
+      undefined,
+      session.timeZone,
+      async (config) => {
+        if (config.method === "get") {
+          requests.push("read");
+          if (++reads === 1 && firstReadFails)
+            throw new Error("Read interrupted");
+          return {
+            ...response(config, current),
+            headers: { etag: current.etag },
+          };
+        }
+        requests.push(String(config.headers.get("If-Match")));
+        if (++writes === 1) throw new Error("Write interrupted");
+        return { ...response(config, undefined), status: 204 };
+      },
+    );
+
+    const history = within(
+      await view.findByRole("region", { name: "History" }),
+    );
+    fireEvent.click(
+      await history.findByRole("button", { name: "Delete Reading" }),
+    );
+    const firstDialog = within(
+      await screen.findByRole("dialog", { name: "Delete Time Entry?" }),
+    );
+    await act(async () => {
+      fireEvent.click(firstDialog.getByRole("button", { name: "Delete" }));
+    });
+
+    if (firstReadFails) {
+      await screen.findByRole("button", { name: "Check Time Entry" });
+      expect(requests).toEqual([entry.etag, "read"]);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      fireEvent.click(
+        await history.findByRole("button", { name: "Resume deletion" }),
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Check Time Entry" }),
+      );
+    }
+
+    const retry = await screen.findByRole("button", {
+      name: changed ? "Delete updated Time Entry" : "Retry Delete",
+    });
+    expect(requests).toEqual(
+      firstReadFails ? [entry.etag, "read", "read"] : [entry.etag, "read"],
+    );
+    if (changed) {
+      const dialog = within(
+        screen.getByRole("dialog", { name: "Delete Time Entry?" }),
+      );
+      expect(dialog.getByText("Revised reading")).toBeVisible();
+      expect(dialog.getByText(/changed since/)).toBeVisible();
+    }
+    fireEvent.click(retry);
+
+    expect(await history.findByText("Time Entry deleted.")).toBeVisible();
+    expect(requests.at(-1)).toBe(current.etag);
+    expect(
+      await history.findByText("No Time Entries for this day."),
+    ).toBeVisible();
+  },
+);
+
+function entryProblem(
+  config: InternalAxiosRequestConfig,
+  status: number,
+  suffix: string,
+) {
+  return new AxiosError(suffix, undefined, config, undefined, {
+    ...response(config, {
+      type: `/api/problems/${suffix}`,
+      title: suffix,
+      status,
+    }),
+    status,
+  });
+}

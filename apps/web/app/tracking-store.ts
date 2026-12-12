@@ -1,14 +1,26 @@
 import { createStore } from "zustand/vanilla";
-import type { AddTimeEntry } from "../lib/time-entry";
+import type { AddTimeEntry, TimeEntry } from "../lib/time-entry";
 
 type TimerAction =
   | { kind: "Start"; actionId: string }
   | { kind: "Stop"; timerId: string };
 
+type HistoryDate = { date: string; timeZone: string };
+type HistoryReset = { at: number };
+
+export type DeleteSubmission = {
+  entry: TimeEntry;
+  historyDate: HistoryDate;
+  historyReset?: HistoryReset;
+  phase: "confirm" | "deleting" | "checking" | "check" | "retry" | "changed";
+  message?: string;
+};
+
 type TrackingState = {
-  historyDate?: { date: string; timeZone: string };
+  historyDate?: HistoryDate;
   historyRevision: number;
-  historyReset?: { at: number };
+  historyReset?: HistoryReset;
+  deleteSubmission?: DeleteSubmission;
   addSubmission?: {
     action: AddTimeEntry;
     phase: "writing" | "uncertain";

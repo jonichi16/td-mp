@@ -1,13 +1,8 @@
 import { z } from "zod";
 import { ApiProblemError, api, readProblem } from "./api";
 
-const timeEntry = z.object({
-  entryId: z.uuid(),
-  startAt: z.iso.datetime(),
-  endAt: z.iso.datetime(),
-  description: z.string().nullable(),
-  etag: z.string().regex(/^"[^"]*"$/),
-});
+import { timeEntry } from "./time-entry";
+
 const portion = z.object({
   startAt: z.iso.datetime(),
   endAt: z.iso.datetime(),

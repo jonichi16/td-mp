@@ -32,6 +32,16 @@ public class TimeEntryRecords {
             .optional();
     }
 
+    public void delete(UUID accountId, UUID entryId) {
+        jdbc.sql("""
+            DELETE FROM tracking.time_entry
+            WHERE account_id = :accountId AND entry_id = :entryId
+            """)
+            .param("accountId", accountId)
+            .param("entryId", entryId)
+            .update();
+    }
+
     public boolean hasEntryEndingAfter(UUID accountId, Instant time) {
         return jdbc.sql("""
             SELECT EXISTS (SELECT 1 FROM tracking.time_entry WHERE account_id = :accountId AND end_at > :time)

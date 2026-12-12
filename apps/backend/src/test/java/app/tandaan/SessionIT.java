@@ -686,19 +686,17 @@ class SessionIT {
                 }
             }
 
-            // History can remove a Time Entry independently of the original Stop outcome.
-            try (var delete = connection.prepareStatement("DELETE FROM tracking.time_entry WHERE entry_id = ?")) {
-                delete.setObject(1, UUID.fromString(stopped.required("timeEntryId").asString()));
-                assertThat(delete.executeUpdate()).isEqualTo(1);
-            }
-
             var newer = trackingJsonResponse(client.send(startTimer(account, UUID.randomUUID()), HttpResponse.BodyHandlers.ofString()));
             assertThat(newer.required("timerId")).isNotEqualTo(started.required("timerId"));
+            String path = "/api/time-entries/" + stopped.required("timeEntryId").asString();
+            String tag = trackingAccess(client, account, path).headers().firstValue("ETag").orElseThrow();
+            assertThat(deleteEntry(client, account, path, tag).statusCode()).isEqualTo(204);
             assertThat(trackingJsonResponse(client.send(stop, HttpResponse.BodyHandlers.ofString()))).isEqualTo(stopped);
             assertThat(trackingJsonResponse(client.send(start, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
             assertThat(trackingJsonResponse(client.send(anotherStart, HttpResponse.BodyHandlers.ofString()))).isEqualTo(started);
             assertThat(trackingJsonResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
                 .isEqualTo(newer);
+            assertProblem(trackingAccess(client, account, path), 404, "not-found");
         }
     }
 
@@ -903,6 +901,56 @@ class SessionIT {
                 assertThat(forbiddenProblem.required(field)).isEqualTo(missingProblem.required(field));
             }
             assertProblem(trackingAccess(client, owner, "/api/time-entries/1-1-1-1-1"), 400, "malformed-request");
+        }
+    }
+
+    @Test
+    void deletesBothOvernightPortionsOnlyWithTheOwnersCurrentStrongTag() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var owner = readyAccount(client, "delete-owner@example.com");
+            var other = readyAccount(client, "delete-other@example.com");
+            var setup = signUp(client, "delete-setup@example.com");
+            var body = missedEntry(UUID.randomUUID(), "Asia/Manila", "2020-04-08T23:30:00", "2020-04-09T00:10:00");
+            var added = trackingJsonResponse(client.send(addEntry(owner, body), HttpResponse.BodyHandlers.ofString()));
+            String path = "/api/time-entries/" + added.required("timeEntryId").asString();
+            String historyPath = "/api/history?through=2020-04-09";
+            var before = trackingJsonResponse(trackingAccess(client, owner, historyPath)).required("days");
+            assertThat(before.get(0).required("totalMicros").asLong()).isEqualTo(600_000_000L);
+            assertThat(before.get(1).required("totalMicros").asLong()).isEqualTo(1_800_000_000L);
+            var entry = before.get(0).required("portions").get(0).required("timeEntry");
+            String etag = entry.required("etag").asString();
+            assertThat(before.get(1).required("portions").get(0).required("timeEntry")).isEqualTo(entry);
+
+            assertProblem(deleteEntry(client, owner, path, null), 428, "precondition-required");
+            assertProblem(deleteEntry(client, owner, path, "*"), 428, "precondition-required");
+            assertProblem(deleteEntry(client, owner, path, "W/" + etag), 428, "precondition-required");
+            assertProblem(deleteEntry(client, owner, path, etag + ", \"other\""), 428, "precondition-required");
+            assertProblem(deleteEntry(client, owner, path, "invalid"), 400, "malformed-request");
+            assertProblem(deleteEntry(client, new Browser(owner.cookie(), "invalid"), path, etag), 403, "csrf-rejected");
+            assertProblem(deleteEntry(client, setup, path, etag), 403, "setup-required");
+            assertProblem(deleteEntry(client, other, path, etag), 404, "not-found");
+            assertProblem(deleteEntry(client, owner, path, "\"obsolete\""), 412, "stale-time-entry");
+            assertThat(trackingJsonResponse(trackingAccess(client, owner, path))).isEqualTo(entry);
+
+            var running = trackingJsonResponse(client.send(startTimer(owner, UUID.randomUUID()),
+                HttpResponse.BodyHandlers.ofString()));
+            var deleted = deleteEntry(client, owner, path, etag);
+            assertThat(deleted.statusCode()).withFailMessage(deleted.body()).isEqualTo(204);
+            assertThat(deleted.body()).isEmpty();
+            assertThat(deleted.headers().firstValue("Cache-Control")).contains("no-store");
+            assertProblem(trackingAccess(client, owner, path), 404, "not-found");
+            assertProblem(deleteEntry(client, owner, path, etag), 404, "not-found");
+
+            var after = trackingJsonResponse(trackingAccess(client, owner, historyPath)).required("days");
+            for (int date = 0; date < 2; date++) {
+                assertThat(after.get(date).required("totalMicros").asLong()).isZero();
+                assertThat(after.get(date).required("portions").size()).isZero();
+            }
+            assertThat(trackingJsonResponse(trackingAccess(client, owner, "/api/timers/current")).required("runningTimer"))
+                .isEqualTo(running);
+            assertThat(trackingJsonResponse(client.send(addEntry(owner, body), HttpResponse.BodyHandlers.ofString())))
+                .isEqualTo(added);
+            assertProblem(trackingAccess(client, owner, path), 404, "not-found");
         }
     }
 
@@ -1248,6 +1296,14 @@ class SessionIT {
             "timeZone", timeZone,
             "start", Map.of("localDateTime", start),
             "end", Map.of("localDateTime", end));
+    }
+
+    private HttpResponse<String> deleteEntry(HttpClient client, Browser browser, String path, String etag) throws Exception {
+        var request = request(path).header("Cookie", browser.cookie()).header("X-CSRF-TOKEN", browser.csrf());
+        if (etag != null) {
+            request.header("If-Match", etag);
+        }
+        return client.send(request.DELETE().build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private HttpRequest addEntry(Browser browser, Map<String, ?> body) {

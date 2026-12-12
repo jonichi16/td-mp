@@ -73,6 +73,19 @@ public class TimeEntries {
         return new AddReceipt(entryId);
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void delete(UUID entryId, Supplier<String> expectedTag) {
+        UUID accountId = accounts.requireReadyAccount().accountId();
+        String tag = expectedTag.get();
+        writes.lockAccount(accountId);
+
+        var entry = entries.find(accountId, entryId).orElseThrow(EntryNotFound::new);
+        if (!tag.equals(versionTag(entry.version()))) {
+            throw new StaleEntry();
+        }
+        entries.delete(accountId, entryId);
+    }
+
     private void checkInterval(UUID accountId, Instant start, Instant end) {
         if (!start.isBefore(end)) {
             throw new ValidationFailed(List.of(new FieldError("/end", "end-not-after-start", "End must be after start.")));
@@ -178,12 +191,18 @@ public class TimeEntries {
         }
     }
 
+    private static String versionTag(long version) {
+        return "\"" + version + "\"";
+    }
+
     public record TimeEntry(UUID entryId, Instant startAt, Instant endAt, String description, String etag) {
         static TimeEntry from(StoredEntry entry) {
             return new TimeEntry(entry.entryId(), entry.startAt(), entry.endAt(), entry.description(),
-                "\"" + entry.version() + "\"");
+                versionTag(entry.version()));
         }
     }
 
     public static final class EntryNotFound extends RuntimeException {}
+
+    public static final class StaleEntry extends RuntimeException {}
 }

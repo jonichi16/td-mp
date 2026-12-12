@@ -7,7 +7,9 @@ import { Input } from "../components/ui/input";
 import { ApiProblemError } from "../lib/api";
 import { formatDuration } from "../lib/duration";
 import { type HistoryDay, type HistoryPage, readHistory } from "../lib/history";
+import type { TimeEntry } from "../lib/time-entry";
 import { AddMissedTime } from "./add-missed-time";
+import { DeleteTimeEntry } from "./delete-time-entry";
 import { useBrowserSession } from "./session-boundary";
 import type { TrackingStore } from "./tracking-store";
 
@@ -21,6 +23,30 @@ export function HistoryPanel({
   timeZone: string;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const deletePending = useStore(store, (state) =>
+    Boolean(state.deleteSubmission),
+  );
+
+  function openDelete(
+    entry: TimeEntry,
+    button: HTMLButtonElement,
+    date: string,
+  ) {
+    const { deleteSubmission, historyReset } = store.getState();
+    if (deleteSubmission) return;
+    deleteTrigger.current = button;
+    store.setState({
+      deleteSubmission: {
+        entry,
+        historyDate: { date, timeZone },
+        historyReset,
+        phase: "confirm",
+      },
+    });
+    setDeleteOpen(true);
+  }
 
   return (
     <section
@@ -40,7 +66,18 @@ export function HistoryPanel({
           <AddMissedTime signal={signal} store={store} timeZone={timeZone} />
         </div>
       </div>
+      <DeleteTimeEntry
+        heading={heading}
+        open={deleteOpen}
+        setOpen={setDeleteOpen}
+        signal={signal}
+        store={store}
+        timeZone={timeZone}
+        trigger={deleteTrigger}
+      />
       <HistoryContents
+        deletePending={deletePending}
+        openDelete={openDelete}
         heading={heading}
         key={timeZone}
         signal={signal}
@@ -51,7 +88,18 @@ export function HistoryPanel({
   );
 }
 
+type DeleteControls = {
+  deletePending: boolean;
+  openDelete: (
+    entry: TimeEntry,
+    button: HTMLButtonElement,
+    date: string,
+  ) => void;
+};
+
 function HistoryContents({
+  deletePending,
+  openDelete,
   heading,
   signal,
   store,
@@ -61,7 +109,7 @@ function HistoryContents({
   signal: AbortSignal;
   store: TrackingStore;
   timeZone: string;
-}) {
+} & DeleteControls) {
   const { day, date, today, failed, select, retry } = useHistory(
     signal,
     store,
@@ -98,7 +146,12 @@ function HistoryContents({
         </Button>
       </div>
       {day ? (
-        <HistoryDayView day={day} timeZone={timeZone} />
+        <HistoryDayView
+          day={day}
+          deletePending={deletePending}
+          openDelete={openDelete}
+          timeZone={timeZone}
+        />
       ) : failed ? (
         <div className="space-y-2">
           <p role="alert">Couldn’t load history.</p>
@@ -241,11 +294,13 @@ function useHistory(
 
 function HistoryDayView({
   day,
+  deletePending,
+  openDelete,
   timeZone,
 }: {
   day: HistoryDay;
   timeZone: string;
-}) {
+} & DeleteControls) {
   const clock = new Intl.DateTimeFormat("en-GB", {
     timeZone,
     hour: "2-digit",
@@ -288,9 +343,22 @@ function HistoryDayView({
                   {formatEndpoint(startAt)} to {formatEndpoint(endAt)}
                 </p>
               </div>
-              <strong className="font-mono tabular-nums">
-                {formatDuration(Math.floor(durationMicros / 1_000_000))}
-              </strong>
+              <div className="flex flex-wrap items-center gap-2">
+                <strong className="font-mono tabular-nums">
+                  {formatDuration(Math.floor(durationMicros / 1_000_000))}
+                </strong>
+                <Button
+                  aria-haspopup="dialog"
+                  aria-label={`Delete ${timeEntry.description || "Time Entry"}`}
+                  disabled={deletePending}
+                  onClick={(event) =>
+                    openDelete(timeEntry, event.currentTarget, day.date)
+                  }
+                  variant="outline"
+                >
+                  Delete
+                </Button>
+              </div>
             </li>
           ))}
         </ul>

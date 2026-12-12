@@ -1129,3 +1129,73 @@ test("keeps missed-time inputs through local-time validation and a saved-zone ch
   await expect(history.getByText("Clock changes")).toBeVisible();
   await expect(history.getByText("00:10:04", { exact: true })).toHaveCount(2);
 });
+
+test("confirms deletion of a whole Overnight Time Entry from History", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await createAccount(
+    page,
+    request,
+    "delete-entry-browser@example.com",
+    "Watch the moonrise from the orchard",
+  );
+  await page.getByLabel("Time zone", { exact: true }).fill("Asia/Manila");
+  await page.getByRole("button", { name: "Save time zone" }).click();
+
+  const history = page.getByRole("region", { name: "History" });
+  const date = history.getByLabel("History date");
+  await expect(date).not.toBeEmpty();
+  await date.fill("2020-04-09");
+  await history.getByRole("button", { name: "Add missed time" }).click();
+  const add = page.getByRole("dialog", { name: "Add missed time" });
+  await add.getByLabel("Start", { exact: true }).fill("2020-04-08T23:30:00");
+  await add.getByLabel("End", { exact: true }).fill("2020-04-09T00:10:00");
+  await add.getByLabel("Description (optional)").fill("Night shift");
+  await add.getByRole("button", { name: "Save Time Entry" }).click();
+  await expect(history.getByText("00:10:00", { exact: true })).toHaveCount(2);
+  await history.getByRole("button", { name: "Previous day" }).click();
+  await expect(history.getByText("00:30:00", { exact: true })).toHaveCount(2);
+
+  const trigger = history.getByRole("button", { name: "Delete Night shift" });
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  const confirmation = page.getByRole("dialog", { name: "Delete Time Entry?" });
+  await expect(
+    confirmation.getByRole("button", { name: "Cancel" }),
+  ).toBeFocused();
+  await expect(confirmation).toContainText("Night shift");
+  await expect(confirmation).toContainText("9 Apr 2020");
+  await page.keyboard.press("Escape");
+  await expect(confirmation).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(
+    confirmation.getByRole("button", { name: "Cancel" }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(
+    confirmation.getByRole("button", { name: "Delete" }),
+  ).toBeFocused();
+  const deleted = page.waitForResponse(
+    (response) =>
+      response.request().method() === "DELETE" &&
+      /\/api\/time-entries\/[^/]+$/.test(response.url()),
+  );
+  await page.keyboard.press("Enter");
+  const response = await deleted;
+  expect(response.status()).toBe(204);
+  expect(response.request().headers()["if-match"]).toMatch(/^".+"$/);
+  await expect(confirmation).toBeHidden();
+  await expect(history.getByRole("heading", { name: "History" })).toBeFocused();
+  await expect(history.getByText("Time Entry deleted.")).toBeVisible();
+  await expect(date).toHaveValue("2020-04-08");
+  await expect(history.getByText("00:00:00", { exact: true })).toBeVisible();
+  await expect(history.getByRole("listitem")).toHaveCount(0);
+  await history.getByRole("button", { name: "Next day" }).click();
+  await expect(date).toHaveValue("2020-04-09");
+  await expect(history.getByText("00:00:00", { exact: true })).toBeVisible();
+  await expect(history.getByRole("listitem")).toHaveCount(0);
+});
