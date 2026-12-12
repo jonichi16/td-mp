@@ -892,7 +892,7 @@ test("restores focus to the exact History portion used to resume an edit", async
     name: "Edit Corrected",
   });
   expect(refreshed).toHaveLength(2);
-  expect(refreshed[1]).toHaveFocus();
+  await waitFor(() => expect(refreshed[1]).toHaveFocus());
 });
 
 test.each(["matching", "changed", "retry"] as const)(

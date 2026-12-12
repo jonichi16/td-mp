@@ -53,19 +53,19 @@ export function HistoryPanel({
     (date: string | undefined, timeZone: string) => {
       const pending = savedEditFocus.current;
       savedEditFocus.current = undefined;
-      const placeholder = heading.current;
-      if (
-        !pending ||
-        date !== pending.date ||
-        timeZone !== pending.timeZone ||
-        placeholder?.ownerDocument.activeElement !== placeholder
-      )
+      if (!pending || date !== pending.date || timeZone !== pending.timeZone)
         return;
-      history.current
-        ?.querySelector<HTMLButtonElement>(
-          `[data-edit-entry-id="${pending.entryId}"][data-edit-portion-start="${pending.portionStart}"]:enabled`,
-        )
-        ?.focus();
+      const control = history.current?.querySelector<HTMLButtonElement>(
+        `[data-edit-entry-id="${pending.entryId}"][data-edit-portion-start="${pending.portionStart}"]:enabled`,
+      );
+      if (editReturnFocus.current) {
+        editTrigger.current = control ?? null;
+      } else {
+        const placeholder = heading.current;
+        if (placeholder?.ownerDocument.activeElement === placeholder) {
+          control?.focus();
+        }
+      }
     },
     [],
   );
