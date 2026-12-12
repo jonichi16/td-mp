@@ -905,6 +905,120 @@ class SessionIT {
     }
 
     @Test
+    void editsAnOvernightEntryWithItsCurrentTagAndPreservesTheUntouchedEndpoint() throws Exception {
+        try (var client = HttpClient.newHttpClient(); var database = openDatabaseConnection()) {
+            String email = "edit-precise@example.com";
+            var account = readyAccount(client, email);
+            var other = readyAccount(client, "edit-other@example.com");
+            UUID entryId = seedEntry(database, accountId(database, email),
+                "2025-12-14T15:59:59.250001Z", "2025-12-14T16:00:00.750001Z", "Original");
+            String path = "/api/time-entries/" + entryId;
+            var original = trackingJsonResponse(trackingAccess(client, account, path));
+            String etag = original.required("etag").asString();
+            String change = """
+                {"timeZone":"Asia/Manila","end":{"localDateTime":"2025-12-15T00:00:02"},"description":null}
+                """;
+
+            assertProblem(patchEntry(client, account, path, null, change), 428, "precondition-required");
+            assertProblem(patchEntry(client, other, path, etag, change), 404, "not-found");
+            var response = patchEntry(client, account, path, etag, change);
+            var edited = trackingJsonResponse(response);
+            assertThat(edited.required("startAt").asString()).isEqualTo("2025-12-14T15:59:59.250001Z");
+            assertThat(edited.required("endAt").asString()).isEqualTo("2025-12-14T16:00:02Z");
+            assertThat(edited.required("description").isNull()).isTrue();
+            assertThat(edited.required("etag").asString()).isNotEqualTo(etag);
+            assertThat(response.headers().firstValue("ETag")).contains(edited.required("etag").asString());
+            assertProblem(patchEntry(client, account, path, etag, change), 412, "stale-time-entry");
+            var days = trackingJsonResponse(trackingAccess(client, account,
+                "/api/history?through=2025-12-15")).required("days");
+            assertThat(days.get(0).required("totalMicros").asLong()).isEqualTo(2_000_000L);
+            assertThat(days.get(1).required("totalMicros").asLong()).isEqualTo(749_999L);
+        }
+    }
+
+    @Test
+    void keepsOriginalAddAndStopReceiptsAfterEdits() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var account = readyAccount(client, "edit-receipts@example.com");
+            var add = addEntry(account, missedEntry(UUID.randomUUID(), "Asia/Manila",
+                "2020-04-08T23:30:00", "2020-04-09T00:10:00"));
+            var receipt = trackingJsonResponse(client.send(add, HttpResponse.BodyHandlers.ofString()));
+            String manualPath = "/api/time-entries/" + receipt.required("timeEntryId").asString();
+            String manualTag = trackingAccess(client, account, manualPath).headers().firstValue("ETag").orElseThrow();
+            var editedManual = trackingJsonResponse(patchEntry(client, account, manualPath, manualTag, """
+                {"timeZone":"Asia/Manila","start":{"localDateTime":"2020-04-08T23:25:00"}}
+                """));
+
+            var started = trackingJsonResponse(client.send(startTimer(account, UUID.randomUUID()),
+                HttpResponse.BodyHandlers.ofString()));
+            var stop = stopTimer(account, started.required("timerId").asString());
+            var completion = trackingJsonResponse(client.send(stop, HttpResponse.BodyHandlers.ofString()));
+            String timerPath = "/api/time-entries/" + completion.required("timeEntryId").asString();
+            String timerTag = trackingAccess(client, account, timerPath).headers().firstValue("ETag").orElseThrow();
+            var running = trackingJsonResponse(client.send(startTimer(account, UUID.randomUUID()),
+                HttpResponse.BodyHandlers.ofString()));
+            var editedTimer = trackingJsonResponse(patchEntry(client, account, timerPath, timerTag, """
+                {"description":"Measured work"}
+                """));
+
+            assertThat(editedTimer.required("startAt")).isEqualTo(completion.required("startedAt"));
+            assertThat(editedTimer.required("endAt")).isEqualTo(completion.required("stoppedAt"));
+            assertThat(trackingJsonResponse(client.send(add, HttpResponse.BodyHandlers.ofString()))).isEqualTo(receipt);
+            assertThat(trackingJsonResponse(client.send(stop, HttpResponse.BodyHandlers.ofString()))).isEqualTo(completion);
+            assertThat(trackingJsonResponse(trackingAccess(client, account, manualPath))).isEqualTo(editedManual);
+            assertThat(trackingJsonResponse(trackingAccess(client, account, timerPath))).isEqualTo(editedTimer);
+            assertThat(trackingJsonResponse(trackingAccess(client, account, "/api/timers/current")).required("runningTimer"))
+                .isEqualTo(running);
+        }
+    }
+
+    @Test
+    void validatesChangedIntervalsButAcceptsDescriptionEditsWhenTheClockIsBehind() throws Exception {
+        try (var client = HttpClient.newHttpClient(); var database = openDatabaseConnection()) {
+            String email = "edit-validation@example.com";
+            var account = readyAccount(client, email);
+            UUID accountId = accountId(database, email);
+            UUID entryId = seedEntry(database, accountId,
+                "2020-04-08T15:00:00Z", "2020-04-08T15:25:00Z", "Historical entry");
+            seedEntry(database, accountId, "2020-04-08T15:30:00Z", "2020-04-08T15:40:00Z", "Another entry");
+            String path = "/api/time-entries/" + entryId;
+            String tag = trackingAccess(client, account, path).headers().firstValue("ETag").orElseThrow();
+            assertProblem(patchEntry(client, account, path, tag, """
+                {"timeZone":"Etc/UTC","end":{"localDateTime":"2020-04-08T23:35:00"}}
+                """), 409, "time-zone-changed");
+            assertProblem(patchEntry(client, account, path, tag, """
+                {"timeZone":"Asia/Manila","end":{"localDateTime":"2020-04-08T23:35:00"}}
+                """), 409, "time-entry-overlap");
+            assertProblem(patchEntry(client, account, path, tag, """
+                {"timeZone":"Asia/Manila","end":{"localDateTime":"2020-04-08T23:00:00"}}
+                """), 422, "validation-failed");
+
+            var timer = trackingJsonResponse(client.send(startTimer(account, UUID.randomUUID()),
+                HttpResponse.BodyHandlers.ofString()));
+            updateTracking(database, "UPDATE tracking.timer_run SET started_at = ? WHERE timer_id = ?",
+                OffsetDateTime.parse("2020-04-08T15:50:00Z"), UUID.fromString(timer.required("timerId").asString()));
+            assertProblem(patchEntry(client, account, path, tag, """
+                {"timeZone":"Asia/Manila","start":{"localDateTime":"2020-04-08T23:45:00"},
+                 "end":{"localDateTime":"2020-04-08T23:55:00"}}
+                """), 409, "running-timer-conflict");
+
+            // An existing interval can be ahead of the current clock after a rollback.
+            Instant futureStart = databaseNow(database).plusSeconds(3_600);
+            UUID futureEntry = seedEntry(database, accountId, futureStart.toString(), futureStart.plusSeconds(60).toString(),
+                "Clock rollback");
+            String futurePath = "/api/time-entries/" + futureEntry;
+            var original = trackingJsonResponse(trackingAccess(client, account, futurePath));
+            var edited = trackingJsonResponse(patchEntry(client, account, futurePath, original.required("etag").asString(),
+                """
+                {"description":"Corrected description"}
+                """));
+            assertThat(edited.required("startAt")).isEqualTo(original.required("startAt"));
+            assertThat(edited.required("endAt")).isEqualTo(original.required("endAt"));
+            assertThat(edited.required("description").asString()).isEqualTo("Corrected description");
+        }
+    }
+
+    @Test
     void deletesBothOvernightPortionsOnlyWithTheOwnersCurrentStrongTag() throws Exception {
         try (var client = HttpClient.newHttpClient()) {
             var owner = readyAccount(client, "delete-owner@example.com");
@@ -1296,6 +1410,17 @@ class SessionIT {
             "timeZone", timeZone,
             "start", Map.of("localDateTime", start),
             "end", Map.of("localDateTime", end));
+    }
+
+    private HttpResponse<String> patchEntry(HttpClient client, Browser browser, String path, String etag, String body)
+        throws Exception {
+        var request = request(path).header("Cookie", browser.cookie()).header("X-CSRF-TOKEN", browser.csrf())
+            .header("Content-Type", "application/json");
+        if (etag != null) {
+            request.header("If-Match", etag);
+        }
+        return client.send(request.method("PATCH", HttpRequest.BodyPublishers.ofString(body)).build(),
+            HttpResponse.BodyHandlers.ofString());
     }
 
     private HttpResponse<String> deleteEntry(HttpClient client, Browser browser, String path, String etag) throws Exception {

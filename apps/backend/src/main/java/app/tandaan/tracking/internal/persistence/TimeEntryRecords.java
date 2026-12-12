@@ -32,6 +32,22 @@ public class TimeEntryRecords {
             .optional();
     }
 
+    public StoredEntry update(UUID accountId, UUID entryId, Instant startAt, Instant endAt, String description) {
+        return jdbc.sql("""
+            UPDATE tracking.time_entry
+            SET start_at = :startAt, end_at = :endAt, description = :description, version = version + 1
+            WHERE account_id = :accountId AND entry_id = :entryId
+            RETURNING entry_id, start_at, end_at, description, version
+            """)
+            .param("accountId", accountId)
+            .param("entryId", entryId)
+            .param("startAt", startAt.atOffset(ZoneOffset.UTC))
+            .param("endAt", endAt.atOffset(ZoneOffset.UTC))
+            .param("description", description)
+            .query((row, index) -> entry(row))
+            .single();
+    }
+
     public void delete(UUID accountId, UUID entryId) {
         jdbc.sql("""
             DELETE FROM tracking.time_entry
@@ -52,16 +68,18 @@ public class TimeEntryRecords {
             .single();
     }
 
-    public Optional<StoredEntry> findOverlap(UUID accountId, Instant startAt, Instant endAt) {
+    public Optional<StoredEntry> findOverlap(UUID accountId, Instant startAt, Instant endAt, UUID excludedEntry) {
         return jdbc.sql("""
             SELECT entry_id, start_at, end_at, description, version
             FROM tracking.time_entry
             WHERE account_id = :accountId
+                AND entry_id IS DISTINCT FROM :excludedEntry
                 AND tstzrange(start_at, end_at, '[)') && tstzrange(:startAt, :endAt, '[)')
             ORDER BY start_at
             LIMIT 1
             """)
             .param("accountId", accountId)
+            .param("excludedEntry", excludedEntry)
             .param("startAt", startAt.atOffset(ZoneOffset.UTC))
             .param("endAt", endAt.atOffset(ZoneOffset.UTC))
             .query((row, index) -> entry(row))

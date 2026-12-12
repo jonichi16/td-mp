@@ -66,11 +66,46 @@ public class TimeEntries {
             throw new ValidationFailed(List.copyOf(errors));
         }
 
-        checkInterval(accountId, start, end);
+        checkInterval(accountId, start, end, null);
         UUID entryId = UUID.randomUUID();
         entries.insert(accountId, entryId, start, end, draft.description());
         entries.saveAddReceipt(accountId, actionId, entryId);
         return new AddReceipt(entryId);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public TimeEntry edit(UUID entryId, Supplier<String> expectedTag, Supplier<EntryChanges> input) {
+        UUID accountId = accounts.requireReadyAccount().accountId();
+        String tag = expectedTag.get();
+        writes.lockAccount(accountId);
+        var entry = requireVersion(accountId, entryId, tag);
+
+        var draft = input.get();
+        var start = entry.startAt();
+        var end = entry.endAt();
+        if (draft.start() != null || draft.end() != null) {
+            var zone = accounts.lockSavedTimeZone();
+            if (!zone.getId().equals(draft.timeZone())) {
+                throw new TimeZoneChanged(zone.getId());
+            }
+
+            var errors = new ArrayList<FieldError>();
+            if (draft.start() != null) {
+                start = resolve(draft.start(), zone, "/start", errors);
+            }
+            if (draft.end() != null) {
+                end = resolve(draft.end(), zone, "/end", errors);
+            }
+            if (!errors.isEmpty()) {
+                throw new ValidationFailed(List.copyOf(errors));
+            }
+            if (!start.equals(entry.startAt()) || !end.equals(entry.endAt())) {
+                checkInterval(accountId, start, end, entryId);
+            }
+        }
+
+        String description = draft.replaceDescription() ? draft.description() : entry.description();
+        return TimeEntry.from(entries.update(accountId, entryId, start, end, description));
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -79,14 +114,19 @@ public class TimeEntries {
         String tag = expectedTag.get();
         writes.lockAccount(accountId);
 
+        requireVersion(accountId, entryId, tag);
+        entries.delete(accountId, entryId);
+    }
+
+    private StoredEntry requireVersion(UUID accountId, UUID entryId, String tag) {
         var entry = entries.find(accountId, entryId).orElseThrow(EntryNotFound::new);
         if (!tag.equals(versionTag(entry.version()))) {
             throw new StaleEntry();
         }
-        entries.delete(accountId, entryId);
+        return entry;
     }
 
-    private void checkInterval(UUID accountId, Instant start, Instant end) {
+    private void checkInterval(UUID accountId, Instant start, Instant end, UUID excludedEntry) {
         if (!start.isBefore(end)) {
             throw new ValidationFailed(List.of(new FieldError("/end", "end-not-after-start", "End must be after start.")));
         }
@@ -97,7 +137,7 @@ public class TimeEntries {
         timers.findRunning(accountId).filter(timer -> end.isAfter(timer.startedAt())).ifPresent(timer -> {
             throw new RunningTimerConflict(timer);
         });
-        entries.findOverlap(accountId, start, end).ifPresent(entry -> {
+        entries.findOverlap(accountId, start, end, excludedEntry).ifPresent(entry -> {
             throw new EntryOverlap(new ConflictingEntry(entry.entryId(), entry.startAt(), entry.endAt()));
         });
     }
@@ -145,6 +185,9 @@ public class TimeEntries {
     }
 
     public record ManualEntry(String timeZone, Endpoint start, Endpoint end, String description) {}
+
+    public record EntryChanges(String timeZone, Endpoint start, Endpoint end,
+                               boolean replaceDescription, String description) {}
 
     public record Endpoint(String localDateTime, String offset) {}
 

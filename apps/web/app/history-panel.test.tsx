@@ -61,11 +61,14 @@ afterEach(() => {
 function renderTracking(
   history: AxiosAdapter,
   timer?: AxiosAdapter,
-  timeZone = session.timeZone,
+  timeZone: string | (() => string) = session.timeZone,
   timeEntry?: AxiosAdapter,
 ) {
-  const readySession = { ...session, timeZone };
   api.defaults.adapter = async (config) => {
+    const readySession = {
+      ...session,
+      timeZone: typeof timeZone === "function" ? timeZone() : timeZone,
+    };
     if (config.url === "/session") return response(config, readySession);
     if (config.url === "/csrf") {
       return response(config, { token: "csrf-value", session: readySession });
@@ -706,13 +709,344 @@ function entryProblem(
   config: InternalAxiosRequestConfig,
   status: number,
   suffix: string,
+  details: Record<string, unknown> = {},
 ) {
   return new AxiosError(suffix, undefined, config, undefined, {
     ...response(config, {
       type: `/api/problems/${suffix}`,
       title: suffix,
       status,
+      ...details,
     }),
     status,
   });
 }
+
+test("edits the whole Time Entry from a clipped portion and reloads the selected day", async () => {
+  const whole = {
+    ...portion.timeEntry,
+    startAt: "2025-12-14T15:59:59.250001Z",
+  };
+  let saved = false;
+  const view = renderTracking(
+    async (config) => {
+      if (saved) expect(config.params.through).toBe("2025-12-15");
+      const page = emptyPage(config.params.through ?? through);
+      page.days[0] = {
+        date: page.days[0].date,
+        totalMicros: saved ? 2_000_000 : portion.durationMicros,
+        portions: [
+          {
+            ...portion,
+            durationMicros: saved ? 2_000_000 : portion.durationMicros,
+            timeEntry: saved
+              ? { ...whole, description: null, etag: '"2"' }
+              : whole,
+          },
+        ],
+      };
+      return response(config, page);
+    },
+    undefined,
+    session.timeZone,
+    async (config) => {
+      expect(config.method).toBe("patch");
+      expect(config.headers.get("If-Match")).toBe(whole.etag);
+      expect(config.headers.get("X-CSRF-TOKEN")).toBe("csrf-value");
+      expect(JSON.parse(config.data)).toEqual({
+        end: { localDateTime: "2025-12-15T00:00:02" },
+        timeZone: "Asia/Manila",
+        description: null,
+      });
+      saved = true;
+      return {
+        ...response(config, {
+          ...whole,
+          endAt: "2025-12-14T16:00:02Z",
+          description: null,
+          etag: '"2"',
+        }),
+        headers: { etag: '"2"' },
+      };
+    },
+  );
+  const history = within(await view.findByRole("region", { name: "History" }));
+  const trigger = await history.findByRole("button", { name: "Edit Reading" });
+  trigger.focus();
+  fireEvent.click(trigger);
+  let dialog = within(
+    await screen.findByRole("dialog", { name: "Edit Time Entry" }),
+  );
+  expect(dialog.getByLabelText("Start", { exact: true })).toHaveValue(
+    "2025-12-14T23:59:59",
+  );
+  fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(trigger).toHaveFocus());
+  fireEvent.click(trigger);
+  dialog = within(
+    await screen.findByRole("dialog", { name: "Edit Time Entry" }),
+  );
+  fireEvent.change(dialog.getByLabelText("End", { exact: true }), {
+    target: { value: "2025-12-15T00:00:02" },
+  });
+  fireEvent.change(dialog.getByLabelText("Description (optional)"), {
+    target: { value: "" },
+  });
+  fireEvent.click(dialog.getByRole("button", { name: "Save Time Entry" }));
+  expect(await history.findByText("Time Entry saved.")).toBeVisible();
+  expect(await history.findAllByText("00:00:02")).toHaveLength(2);
+});
+
+test.each(["matching", "changed", "retry"] as const)(
+  "reads an uncertain edit before acting on a %s current version",
+  async (outcome) => {
+    const changedConcurrently = outcome !== "matching";
+    const latest = {
+      ...portion.timeEntry,
+      description: changedConcurrently ? "Changed in another tab" : "My draft",
+      ...(changedConcurrently
+        ? { startAt: "2025-12-14T16:00:00.000002Z" }
+        : {}),
+      etag: '"2"',
+    };
+    const requests: string[] = [];
+    let failRefresh = true;
+    const view = renderTracking(
+      async (config) => {
+        if (requests.includes("get") && failRefresh)
+          throw new Error("History unavailable");
+        const page = emptyPage(config.params.through ?? through);
+        page.days[0] = {
+          date: page.days[0].date,
+          totalMicros: portion.durationMicros,
+          portions: [portion],
+        };
+        return response(config, page);
+      },
+      undefined,
+      session.timeZone,
+      async (config) => {
+        requests.push(config.method ?? "");
+        if (config.method === "get") {
+          return {
+            ...response(config, latest),
+            headers: { etag: latest.etag },
+          };
+        }
+        expect(JSON.parse(config.data)).toEqual({ description: "My draft" });
+        if (requests.length === 1) {
+          expect(config.headers.get("If-Match")).toBe(portion.timeEntry.etag);
+          throw new Error("Connection interrupted");
+        }
+        expect(config.headers.get("If-Match")).toBe(latest.etag);
+        if (outcome === "retry" && requests.length === 3) {
+          throw new Error("Another response was interrupted");
+        }
+        const confirmed = { ...latest, description: "My draft", etag: '"3"' };
+        return {
+          ...response(config, confirmed),
+          headers: { etag: confirmed.etag },
+        };
+      },
+    );
+    const history = within(
+      await view.findByRole("region", { name: "History" }),
+    );
+    fireEvent.click(
+      await history.findByRole("button", { name: "Edit Reading" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Edit Time Entry" }),
+    );
+    const description = dialog.getByLabelText("Description (optional)");
+    fireEvent.change(description, { target: { value: "My draft" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save Time Entry" }));
+    if (changedConcurrently) {
+      // Fetching the CSRF token temporarily hides and reopens the private dialog.
+      const confirmation = await screen.findByRole("button", {
+        name: "Save against current version",
+      });
+      const reopened = within(
+        screen.getByRole("dialog", { name: "Edit Time Entry" }),
+      );
+      expect(reopened.getByText("Changed in another tab")).toBeVisible();
+      expect(reopened.getByLabelText("Description (optional)")).toHaveValue(
+        "My draft",
+      );
+      expect(requests).toEqual(["patch", "get"]);
+      fireEvent.click(confirmation);
+      if (outcome === "retry") {
+        const retry = await screen.findByRole("button", { name: "Retry Edit" });
+        expect(requests).toEqual(["patch", "get", "patch", "get"]);
+        fireEvent.click(retry);
+      }
+    }
+    const saved = changedConcurrently
+      ? "Time Entry saved."
+      : "The current Time Entry matches your edit.";
+    expect(await history.findByText(saved)).toBeVisible();
+    expect(await history.findByText("Couldn’t load history.")).toBeVisible();
+    failRefresh = false;
+    fireEvent.click(history.getByRole("button", { name: "Retry refresh" }));
+    expect(await history.findByText("Reading")).toBeVisible();
+    expect(history.getByText(saved)).toBeVisible();
+    expect(requests).toEqual(
+      outcome === "retry"
+        ? ["patch", "get", "patch", "get", "patch"]
+        : changedConcurrently
+          ? ["patch", "get", "patch"]
+          : ["patch", "get"],
+    );
+  },
+);
+
+test("can change the occurrence of a repeated local time without changing its wall time", async () => {
+  const timeZone = "America/New_York";
+  const startAt = "2025-11-02T05:30:00.250001Z";
+  const endAt = "2025-11-02T07:15:00.750001Z";
+  const timeEntry = { ...portion.timeEntry, startAt, endAt };
+  const view = renderTracking(
+    async (config) => {
+      const page = emptyPage(config.params.through ?? "2025-11-02");
+      page.timeZone = timeZone;
+      page.days[0] = {
+        date: page.days[0].date,
+        totalMicros: 6_300_500_000,
+        portions: [
+          { startAt, endAt, durationMicros: 6_300_500_000, timeEntry },
+        ],
+      };
+      return response(config, page);
+    },
+    undefined,
+    timeZone,
+    async (config) => {
+      expect(JSON.parse(config.data)).toEqual({
+        timeZone,
+        start: { localDateTime: "2025-11-02T01:30:00", offset: "-05:00" },
+      });
+      return {
+        ...response(config, {
+          ...timeEntry,
+          startAt: "2025-11-02T06:30:00Z",
+          etag: '"2"',
+        }),
+        headers: { etag: '"2"' },
+      };
+    },
+  );
+  const history = within(await view.findByRole("region", { name: "History" }));
+  fireEvent.click(await history.findByRole("button", { name: "Edit Reading" }));
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Edit Time Entry" }),
+  );
+  const occurrences = dialog.getByRole("combobox", {
+    name: "Start occurrence",
+  });
+  expect(occurrences).toHaveValue("-04:00");
+  fireEvent.change(occurrences, { target: { value: "-05:00" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Save Time Entry" }));
+  expect(await history.findByText("Time Entry saved.")).toBeVisible();
+});
+
+test("keeps edit fields after interval validation and a saved-zone change", async () => {
+  let zone = session.timeZone;
+  let writes = 0;
+  const view = renderTracking(
+    async (config) => {
+      const page = emptyPage(config.params.through ?? through);
+      page.timeZone = zone;
+      page.days[0] = {
+        date: page.days[0].date,
+        totalMicros: portion.durationMicros,
+        portions: [portion],
+      };
+      return response(config, page);
+    },
+    undefined,
+    () => zone,
+    async (config) => {
+      expect(config.headers.get("If-Match")).toBe(portion.timeEntry.etag);
+      const payload = JSON.parse(config.data);
+      writes++;
+      if (writes === 1) {
+        throw entryProblem(config, 422, "validation-failed", {
+          errors: [
+            {
+              pointer: "/end",
+              code: "end-not-after-start",
+              detail: "End must be after start.",
+            },
+          ],
+        });
+      }
+      if (writes === 2) {
+        expect(payload).toEqual({
+          timeZone: zone,
+          end: { localDateTime: "2025-12-15T00:00:02" },
+          description: "Keep my draft",
+        });
+        zone = "Etc/UTC";
+        throw entryProblem(config, 409, "time-zone-changed", {
+          currentTimeZone: zone,
+        });
+      }
+      expect(payload).toEqual({
+        timeZone: "Etc/UTC",
+        end: { localDateTime: "2025-12-15T00:00:02" },
+        description: "Keep my draft",
+      });
+      return {
+        ...response(config, {
+          ...portion.timeEntry,
+          endAt: "2025-12-15T00:00:02Z",
+          description: "Keep my draft",
+          etag: '"2"',
+        }),
+        headers: { etag: '"2"' },
+      };
+    },
+  );
+  const history = within(await view.findByRole("region", { name: "History" }));
+  fireEvent.click(await history.findByRole("button", { name: "Edit Reading" }));
+  function dialog() {
+    return within(screen.getByRole("dialog", { name: "Edit Time Entry" }));
+  }
+  function setEnd(value: string) {
+    fireEvent.change(dialog().getByLabelText("End", { exact: true }), {
+      target: { value },
+    });
+  }
+  function save() {
+    fireEvent.click(dialog().getByRole("button", { name: "Save Time Entry" }));
+  }
+  setEnd("2025-12-14T23:59:59");
+  fireEvent.change(dialog().getByLabelText("Description (optional)"), {
+    target: { value: "Keep my draft" },
+  });
+  save();
+  await screen.findByText("End must be after start.");
+  expect(dialog().getByLabelText("End", { exact: true })).toHaveFocus();
+  expect(dialog().getByLabelText("End", { exact: true })).toHaveValue(
+    "2025-12-14T23:59:59",
+  );
+  expect(dialog().getByLabelText("Description (optional)")).toHaveValue(
+    "Keep my draft",
+  );
+
+  setEnd("2025-12-15T00:00:02");
+  save();
+  await screen.findByText("Review your draft in the saved time zone, Etc/UTC.");
+  expect(dialog().getByLabelText("Start", { exact: true })).toHaveValue(
+    "2025-12-14T16:00",
+  );
+  expect(dialog().getByLabelText("End", { exact: true })).toHaveValue(
+    "2025-12-15T00:00:02",
+  );
+  expect(dialog().getByLabelText("Description (optional)")).toHaveValue(
+    "Keep my draft",
+  );
+  save();
+  expect(await history.findByText("Time Entry saved.")).toBeVisible();
+  expect(writes).toBe(3);
+});

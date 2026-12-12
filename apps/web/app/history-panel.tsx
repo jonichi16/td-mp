@@ -10,6 +10,7 @@ import { type HistoryDay, type HistoryPage, readHistory } from "../lib/history";
 import type { TimeEntry } from "../lib/time-entry";
 import { AddMissedTime } from "./add-missed-time";
 import { DeleteTimeEntry } from "./delete-time-entry";
+import { EditTimeEntry } from "./edit-time-entry";
 import { useBrowserSession } from "./session-boundary";
 import type { DeleteSubmission, TrackingStore } from "./tracking-store";
 
@@ -23,6 +24,75 @@ export function HistoryPanel({
   timeZone: string;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
+  const { status } = useBrowserSession();
+  const [edit, setEdit] = useState<{
+    entry: TimeEntry;
+    open: boolean;
+    date: string;
+    timeZone: string;
+    reset: ReturnType<TrackingStore["getState"]>["historyReset"];
+  }>();
+  const [editConfirmation, setEditConfirmation] = useState("");
+  const editTrigger = useRef<HTMLButtonElement>(null);
+  const editReturnFocus = useRef(false);
+
+  useEffect(() => {
+    if (edit?.open || status !== "available" || !editReturnFocus.current)
+      return;
+    editReturnFocus.current = false;
+    const origin = editTrigger.current;
+    const target =
+      origin?.isConnected && !origin.disabled ? origin : heading.current;
+    target?.focus();
+    editTrigger.current = null;
+  }, [edit?.open, status]);
+
+  function openEdit(entry: TimeEntry, button: HTMLButtonElement, date: string) {
+    if (edit) {
+      if (edit.entry.entryId === entry.entryId) resumeEdit(button);
+      return;
+    }
+    editTrigger.current = button;
+    setEditConfirmation("");
+    setEdit({
+      entry,
+      open: true,
+      date,
+      timeZone,
+      reset: store.getState().historyReset,
+    });
+  }
+
+  function resumeEdit(button: HTMLButtonElement) {
+    editTrigger.current = button;
+    setEdit((previous) => previous && { ...previous, open: true });
+  }
+
+  function closeEdit(keepDraft: boolean) {
+    editReturnFocus.current = true;
+    if (keepDraft) {
+      setEdit((previous) => previous && { ...previous, open: false });
+    } else {
+      store.setState({ editSubmission: undefined });
+      setEdit(undefined);
+    }
+  }
+
+  function finishEdit(message: string) {
+    if (!edit) return;
+    setEditConfirmation(message);
+    editTrigger.current = null;
+    closeEdit(false);
+    store.setState(({ historyDate, historyReset, historyRevision }) => ({
+      historyDate:
+        historyDate ??
+        (edit.reset === historyReset && edit.timeZone === timeZone
+          ? { date: edit.date, timeZone }
+          : undefined),
+      historyRevision: historyRevision + 1,
+    }));
+  }
+
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const deletePending = useStore(store, (state) =>
     Boolean(state.deleteSubmission),
@@ -53,6 +123,26 @@ export function HistoryPanel({
           <AddMissedTime signal={signal} store={store} timeZone={timeZone} />
         </div>
       </div>
+      {editConfirmation && <p role="status">{editConfirmation}</p>}
+      {edit && !edit.open && (
+        <Button
+          aria-haspopup="dialog"
+          onClick={(event) => resumeEdit(event.currentTarget)}
+        >
+          Resume edit
+        </Button>
+      )}
+      {edit && (
+        <EditTimeEntry
+          entry={edit.entry}
+          onClose={closeEdit}
+          onSaved={finishEdit}
+          open={edit.open}
+          signal={signal}
+          store={store}
+          timeZone={timeZone}
+        />
+      )}
       {Array.from(deleteChecks.values(), (submission) => (
         <Button
           aria-haspopup="dialog"
@@ -73,6 +163,8 @@ export function HistoryPanel({
         trigger={deleteTrigger}
       />
       <HistoryContents
+        editPending={edit?.entry.entryId}
+        openEdit={openEdit}
         deletePending={deletePending}
         openDelete={(entry, button, date) => {
           const { deleteChecks, historyReset } = store.getState();
@@ -97,18 +189,24 @@ export function HistoryPanel({
   );
 }
 
-type DeleteControls = {
+type EntryAction = (
+  entry: TimeEntry,
+  button: HTMLButtonElement,
+  date: string,
+) => void;
+
+type EntryControls = {
   deletePending: boolean;
-  openDelete: (
-    entry: TimeEntry,
-    button: HTMLButtonElement,
-    date: string,
-  ) => void;
+  openDelete: EntryAction;
+  editPending?: string;
+  openEdit: EntryAction;
 };
 
 function HistoryContents({
   deletePending,
   openDelete,
+  editPending,
+  openEdit,
   heading,
   signal,
   store,
@@ -118,7 +216,7 @@ function HistoryContents({
   signal: AbortSignal;
   store: TrackingStore;
   timeZone: string;
-} & DeleteControls) {
+} & EntryControls) {
   const { day, date, today, failed, select, retry } = useHistory(
     signal,
     store,
@@ -159,6 +257,8 @@ function HistoryContents({
           day={day}
           deletePending={deletePending}
           openDelete={openDelete}
+          editPending={editPending}
+          openEdit={openEdit}
           timeZone={timeZone}
         />
       ) : failed ? (
@@ -305,11 +405,13 @@ function HistoryDayView({
   day,
   deletePending,
   openDelete,
+  editPending,
+  openEdit,
   timeZone,
 }: {
   day: HistoryDay;
   timeZone: string;
-} & DeleteControls) {
+} & EntryControls) {
   const clock = new Intl.DateTimeFormat("en-GB", {
     timeZone,
     hour: "2-digit",
@@ -356,6 +458,19 @@ function HistoryDayView({
                 <strong className="font-mono tabular-nums">
                   {formatDuration(Math.floor(durationMicros / 1_000_000))}
                 </strong>
+                <Button
+                  aria-haspopup="dialog"
+                  aria-label={`Edit ${timeEntry.description || "Time Entry"}`}
+                  disabled={Boolean(
+                    editPending && editPending !== timeEntry.entryId,
+                  )}
+                  onClick={(event) =>
+                    openEdit(timeEntry, event.currentTarget, day.date)
+                  }
+                  variant="outline"
+                >
+                  Edit
+                </Button>
                 <Button
                   aria-haspopup="dialog"
                   aria-label={`Delete ${timeEntry.description || "Time Entry"}`}

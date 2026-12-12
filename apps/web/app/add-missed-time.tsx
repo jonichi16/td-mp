@@ -18,17 +18,27 @@ import {
   DialogTrigger,
 } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
-import { ApiProblemError, type FieldError } from "../lib/api";
-import { addTimeEntry, localDateTime } from "../lib/time-entry";
+import { ApiProblemError } from "../lib/api";
+import { addTimeEntry } from "../lib/time-entry";
 import { useBrowserSession } from "./session-boundary";
+import {
+  clearChoices,
+  type Draft,
+  type Endpoint,
+  type EndpointDraft,
+  type EndpointErrors,
+  endpointPayload,
+  endpoints,
+  fieldMessage,
+  issueFor,
+  knownRejections,
+  problemFeedback,
+  TimeField,
+  updateChoices,
+} from "./time-entry-fields";
 import type { TrackingStore } from "./tracking-store";
 
-type Endpoint = "start" | "end";
-type EndpointDraft = { value: string; offset?: string; choices?: string[] };
-type Draft = Record<Endpoint, EndpointDraft>;
-type EndpointErrors = Partial<Record<Endpoint, string>>;
 type FocusTarget = Endpoint | "submit";
-const endpoints = ["start", "end"] as const;
 
 function emptyDraft(): Draft {
   return { start: { value: "" }, end: { value: "" } };
@@ -301,123 +311,4 @@ export function AddMissedTime({
       </DialogContent>
     </Dialog>
   );
-}
-
-function TimeField({
-  draft,
-  issue,
-  name,
-  onChange,
-}: {
-  draft: EndpointDraft;
-  issue?: string;
-  name: Endpoint;
-  onChange: (draft: EndpointDraft) => void;
-}) {
-  const id = useId();
-  const label = name === "start" ? "Start" : "End";
-  return (
-    <div className="space-y-1">
-      <label htmlFor={id}>{label}</label>
-      <Input
-        aria-describedby={issue && !draft.choices ? `${id}-issue` : undefined}
-        aria-invalid={Boolean(issue && !draft.choices)}
-        id={id}
-        name={name}
-        onChange={(event) => onChange({ value: event.currentTarget.value })}
-        required
-        step={1}
-        type="datetime-local"
-        value={draft.value}
-      />
-      {draft.choices && (
-        <label className="block space-y-1">
-          <span>{label} occurrence</span>
-          <select
-            aria-describedby={issue ? `${id}-issue` : undefined}
-            aria-invalid={Boolean(issue)}
-            className="block w-full rounded-md border border-input bg-background px-3 py-2"
-            name={`${name}-offset`}
-            onChange={(event) =>
-              onChange({
-                ...draft,
-                offset: event.currentTarget.value || undefined,
-              })
-            }
-            value={draft.offset ?? ""}
-          >
-            <option value="">Choose an occurrence</option>
-            {draft.choices.map((offset, index) => (
-              <option key={offset} value={offset}>
-                {index === 0 ? "First" : "Second"} occurrence (UTC{offset})
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {issue && <p id={`${id}-issue`}>{issue}</p>}
-    </div>
-  );
-}
-
-const knownRejections = new Set([
-  "/api/problems/malformed-request",
-  "/api/problems/validation-failed",
-  "/api/problems/time-entry-overlap",
-  "/api/problems/running-timer-conflict",
-]);
-
-function issueFor(errors: FieldError[], field: Endpoint) {
-  return errors.find(
-    ({ pointer }) =>
-      pointer === `/${field}` || pointer.startsWith(`/${field}/`),
-  );
-}
-
-function updateChoices(draft: EndpointDraft, issue: FieldError | undefined) {
-  if (issue?.offsetChoices)
-    return { ...draft, offset: undefined, choices: issue.offsetChoices };
-  return draft;
-}
-
-function clearChoices(draft: Draft): Draft {
-  return {
-    start: { value: draft.start.value },
-    end: { value: draft.end.value },
-  };
-}
-
-function endpointPayload({ value, choices, offset }: EndpointDraft) {
-  if (choices && !offset) return undefined;
-  const parsed = localDateTime.safeParse(
-    value.length === 16 ? `${value}:00` : value,
-  );
-  if (parsed.success) return { localDateTime: parsed.data, offset };
-}
-
-function fieldMessage(draft: EndpointDraft, valid: boolean) {
-  if (valid) return undefined;
-  return draft.choices && !draft.offset
-    ? "Choose an occurrence for this repeated time."
-    : "Enter a valid date and time.";
-}
-
-function problemFeedback(
-  problem: ApiProblemError["problem"],
-  timeZone: string,
-) {
-  const clock = new Intl.DateTimeFormat("en-GB", {
-    dateStyle: "medium",
-    timeStyle: "long",
-    timeZone,
-  });
-  if (problem.timeEntry) {
-    const { startAt, endAt } = problem.timeEntry;
-    return `These times overlap a Time Entry from ${clock.format(new Date(startAt))} to ${clock.format(new Date(endAt))}.`;
-  }
-  if (problem.runningTimer) {
-    const { startedAt } = problem.runningTimer;
-    return `End must be at or before the running Timer’s start, ${clock.format(new Date(startedAt))}.`;
-  }
-  return problem.detail ?? problem.title;
 }

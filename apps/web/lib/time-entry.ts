@@ -13,6 +13,13 @@ export type AddTimeEntry = {
   description?: string;
 };
 
+export type TimeEntryChanges = {
+  timeZone?: string;
+  start?: Endpoint;
+  end?: Endpoint;
+  description?: string | null;
+};
+
 const addReceipt = z.object({ timeEntryId: z.uuid() });
 
 export async function addTimeEntry(
@@ -44,11 +51,27 @@ export async function readTimeEntry(entryId: string, signal: AbortSignal) {
   const response = await api
     .get<unknown>(`/time-entries/${entryId}`, { signal, timeout: 15_000 })
     .catch(throwTimeEntryError);
-  const entry = timeEntry.parse(response.data);
-  if (entry.entryId !== entryId || entry.etag !== response.headers.etag) {
-    throw new Error("The response did not identify the current Time Entry.");
+  return confirmedEntry(entryId, response.data, response.headers.etag);
+}
+
+export async function editTimeEntry(
+  { entryId, etag }: TimeEntry,
+  changes: TimeEntryChanges,
+  csrf: string,
+  signal: AbortSignal,
+) {
+  const response = await api
+    .patch<unknown>(`/time-entries/${entryId}`, changes, {
+      headers: { "X-CSRF-TOKEN": csrf, "If-Match": etag },
+      signal,
+      timeout: 15_000,
+    })
+    .catch(throwTimeEntryError);
+  const edited = confirmedEntry(entryId, response.data, response.headers.etag);
+  if (edited.etag === etag) {
+    throw new Error("The response did not confirm a new Time Entry version.");
   }
-  return entry;
+  return edited;
 }
 
 export async function deleteTimeEntry(
@@ -66,6 +89,14 @@ export async function deleteTimeEntry(
   if (response.status !== 204) {
     throw new Error("The response did not confirm deletion.");
   }
+}
+
+function confirmedEntry(entryId: string, data: unknown, tag: unknown) {
+  const entry = timeEntry.parse(data);
+  if (entry.entryId !== entryId || entry.etag !== tag) {
+    throw new Error("The response did not identify the current Time Entry.");
+  }
+  return entry;
 }
 
 function throwTimeEntryError(error: unknown): never {

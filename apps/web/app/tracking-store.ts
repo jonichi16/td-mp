@@ -1,5 +1,9 @@
 import { createStore } from "zustand/vanilla";
-import type { AddTimeEntry, TimeEntry } from "../lib/time-entry";
+import type {
+  AddTimeEntry,
+  TimeEntry,
+  TimeEntryChanges,
+} from "../lib/time-entry";
 
 type TimerAction =
   | { kind: "Start"; actionId: string }
@@ -16,11 +20,17 @@ export type DeleteSubmission = {
   message?: string;
 };
 
+export type EditSubmission = { entry: TimeEntry; changes: TimeEntryChanges } & (
+  | { phase: "writing" | "checking" | "check" | "retry" | "missing" }
+  | { phase: "changed"; current: TimeEntry }
+);
+
 type TrackingState = {
   historyDate?: HistoryDate;
   historyRevision: number;
   historyReset?: HistoryReset;
   deleteSubmission?: DeleteSubmission;
+  editSubmission?: EditSubmission;
   deleteChecks: ReadonlyMap<string, DeleteSubmission>;
   addSubmission?: {
     action: AddTimeEntry;

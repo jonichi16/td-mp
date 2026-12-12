@@ -8,6 +8,7 @@ import static app.tandaan.tracking.internal.web.TrackingRequests.requiredText;
 import app.tandaan.tracking.internal.application.TimeEntries;
 import app.tandaan.tracking.internal.application.TimeEntries.AddReceipt;
 import app.tandaan.tracking.internal.application.TimeEntries.Endpoint;
+import app.tandaan.tracking.internal.application.TimeEntries.EntryChanges;
 import app.tandaan.tracking.internal.application.TimeEntries.ManualEntry;
 import app.tandaan.tracking.internal.application.TimeEntries.TimeEntry;
 import app.tandaan.tracking.internal.web.TrackingRequests.MalformedRequest;
@@ -21,6 +22,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -52,6 +54,13 @@ class TimeEntryController {
             endpoint(input.path("start")),
             endpoint(input.path("end")),
             optionalText(input.path("description"))));
+    }
+
+    @PatchMapping(path = "/{entryId}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<TimeEntry> edit(@PathVariable String entryId, @RequestHeader HttpHeaders headers,
+                                   @RequestBody JsonNode input) {
+        var entry = entries.edit(parseUuid(entryId), () -> requireConcreteTag(headers), () -> entryChanges(input));
+        return ResponseEntity.ok().eTag(entry.etag()).body(entry);
     }
 
     @DeleteMapping("/{entryId}")
@@ -106,6 +115,21 @@ class TimeEntryController {
         var problem = problem(HttpStatus.CONFLICT, "running-timer-conflict", "End must be at or before the running Timer's start.");
         problem.setProperty("runningTimer", conflict.runningTimer);
         return problem;
+    }
+
+    private static EntryChanges entryChanges(JsonNode input) {
+        boolean editStart = input.has("start");
+        boolean editEnd = input.has("end");
+        boolean editDescription = input.has("description");
+        if (!editStart && !editEnd && !editDescription) {
+            throw new MalformedRequest();
+        }
+        return new EntryChanges(
+            editStart || editEnd ? requiredText(input.path("timeZone")) : null,
+            editStart ? endpoint(input.path("start")) : null,
+            editEnd ? endpoint(input.path("end")) : null,
+            editDescription,
+            optionalText(input.path("description")));
     }
 
     private static Endpoint endpoint(JsonNode input) {
