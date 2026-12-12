@@ -937,6 +937,39 @@ class SessionIT {
     }
 
     @Test
+    void acceptsOnlyOneOfTwoConcurrentEditsUsingTheSameTag() throws Exception {
+        try (var client = HttpClient.newHttpClient();
+             var gate = openDatabaseConnection();
+             var observer = openDatabaseConnection()) {
+            var email = "edit-concurrent@example.com";
+            var account = readyAccount(client, email);
+            var added = trackingJsonResponse(client.send(addEntry(account, missedEntry(UUID.randomUUID(), "Asia/Manila",
+                "2020-01-01T08:00:00", "2020-01-01T08:30:00")), HttpResponse.BodyHandlers.ofString()));
+            String path = "/api/time-entries/" + added.required("timeEntryId").asString();
+            String tag = trackingAccess(client, account, path).headers().firstValue("ETag").orElseThrow();
+            var accountId = accountId(observer, email);
+
+            int gatePid = lockTrackingWrite(gate, accountId,
+                "SELECT pg_backend_pid() FROM tracking.account_lock WHERE account_id = ? FOR UPDATE");
+            var first = client.sendAsync(patchEntry(account, path, tag, """
+                {"description":"First edit"}
+                """), HttpResponse.BodyHandlers.ofString());
+            int firstPid = waitForBlockedQuery(observer, gatePid, "SELECT account_id FROM tracking.account_lock%");
+            var second = client.sendAsync(patchEntry(account, path, tag, """
+                {"description":"Second edit"}
+                """), HttpResponse.BodyHandlers.ofString());
+            waitForBlockedQuery(observer, firstPid, "SELECT account_id FROM tracking.account_lock%");
+            gate.commit();
+
+            var accepted = trackingJsonResponse(first.get(10, TimeUnit.SECONDS));
+            assertThat(accepted.required("description").asString()).isEqualTo("First edit");
+            assertThat(accepted.required("etag").asString()).isNotEqualTo(tag);
+            assertProblem(second.get(10, TimeUnit.SECONDS), 412, "stale-time-entry");
+            assertThat(trackingJsonResponse(trackingAccess(client, account, path))).isEqualTo(accepted);
+        }
+    }
+
+    @Test
     void keepsOriginalAddAndStopReceiptsAfterEdits() throws Exception {
         try (var client = HttpClient.newHttpClient()) {
             var account = readyAccount(client, "edit-receipts@example.com");
@@ -1414,13 +1447,16 @@ class SessionIT {
 
     private HttpResponse<String> patchEntry(HttpClient client, Browser browser, String path, String etag, String body)
         throws Exception {
+        return client.send(patchEntry(browser, path, etag, body), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpRequest patchEntry(Browser browser, String path, String etag, String body) {
         var request = request(path).header("Cookie", browser.cookie()).header("X-CSRF-TOKEN", browser.csrf())
             .header("Content-Type", "application/json");
         if (etag != null) {
             request.header("If-Match", etag);
         }
-        return client.send(request.method("PATCH", HttpRequest.BodyPublishers.ofString(body)).build(),
-            HttpResponse.BodyHandlers.ofString());
+        return request.method("PATCH", HttpRequest.BodyPublishers.ofString(body)).build();
     }
 
     private HttpResponse<String> deleteEntry(HttpClient client, Browser browser, String path, String etag) throws Exception {

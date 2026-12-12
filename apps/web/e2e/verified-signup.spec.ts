@@ -1254,12 +1254,38 @@ test("edits an overnight Time Entry from History and updates both Daily Totals",
   expect(previousTag).toMatch(/^".+"$/);
   expect(response.headers().etag).not.toBe(previousTag);
   await expect(edit).toBeHidden();
-  await expect(history.getByRole("heading", { name: "History" })).toBeFocused();
   await expect(date).toHaveValue("2020-04-09");
-  await expect(
-    history.getByRole("button", { name: "Edit Time Entry" }),
-  ).toBeVisible();
+  const refreshedTrigger = history.getByRole("button", {
+    name: "Edit Time Entry",
+  });
+  await expect(refreshedTrigger).toBeFocused();
   await expect(history.getByText("00:25:00", { exact: true })).toHaveCount(2);
+
+  await page.keyboard.press("Enter");
+  await edit.getByLabel("Description (optional)").fill("After midnight");
+  const refresh = Promise.withResolvers<void>();
+  await page.route(
+    "**/api/history?*",
+    async (route) => {
+      await refresh.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await edit.getByRole("button", { name: "Save Time Entry" }).click();
+    await expect(edit).toBeHidden();
+    await expect(
+      history.getByRole("heading", { name: "History" }),
+    ).toBeFocused();
+    await date.focus();
+  } finally {
+    refresh.resolve();
+  }
+  await expect(
+    history.getByRole("button", { name: "Edit After midnight" }),
+  ).toBeVisible();
+  await expect(date).toBeFocused();
   await history.getByRole("button", { name: "Previous day" }).click();
   await expect(date).toHaveValue("2020-04-08");
   await expect(history.getByText("00:40:00", { exact: true })).toHaveCount(2);

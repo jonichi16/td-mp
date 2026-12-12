@@ -1,13 +1,6 @@
 "use client";
 
-import {
-  type FormEvent,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { Button } from "../components/ui/button";
 import {
@@ -35,10 +28,9 @@ import {
   problemFeedback,
   TimeField,
   updateChoices,
+  useTimeEntryFeedbackFocus,
 } from "./time-entry-fields";
 import type { TrackingStore } from "./tracking-store";
-
-type FocusTarget = Endpoint | "submit";
 
 function emptyDraft(): Draft {
   return { start: { value: "" }, end: { value: "" } };
@@ -68,11 +60,13 @@ export function AddMissedTime({
 
   const descriptionId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
-  const submitButton = useRef<HTMLButtonElement>(null);
-  const form = useRef<HTMLFormElement>(null);
   const restoreFocus = useRef(false);
-  const focusTarget = useRef<FocusTarget>(undefined);
   const zoneChanged = draftZone !== timeZone;
+  const { form, submitButton, focusTarget, focusAfterFeedback } =
+    useTimeEntryFeedbackFocus(
+      open && !writing && status === "available",
+      zoneChanged ? undefined : draft,
+    );
 
   useEffect(() => {
     if (status !== "available") return;
@@ -81,29 +75,6 @@ export function AddMissedTime({
       trigger.current?.focus();
     }
   }, [open, status]);
-
-  function focusAfterFeedback() {
-    if (!open || writing || status !== "available" || !focusTarget.current) {
-      return false;
-    }
-    const target = focusTarget.current;
-    const field =
-      !zoneChanged && target !== "submit" && draft[target].choices
-        ? `${target}-offset`
-        : target;
-    const element =
-      target === "submit"
-        ? submitButton.current
-        : form.current?.querySelector<HTMLElement>(`[name="${field}"]`);
-    if (!element) return false;
-    focusTarget.current = undefined;
-    element.focus();
-    return true;
-  }
-
-  useLayoutEffect(() => {
-    focusAfterFeedback();
-  });
 
   function close() {
     if (store.getState().addSubmission?.phase === "writing") return;

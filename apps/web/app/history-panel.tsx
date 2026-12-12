@@ -1,6 +1,12 @@
 "use client";
 
-import { type RefObject, useEffect, useRef, useState } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useStore } from "zustand";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -23,6 +29,7 @@ export function HistoryPanel({
   store: TrackingStore;
   timeZone: string;
 }) {
+  const history = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const { status } = useBrowserSession();
   const [edit, setEdit] = useState<{
@@ -35,6 +42,32 @@ export function HistoryPanel({
   const [editConfirmation, setEditConfirmation] = useState("");
   const editTrigger = useRef<HTMLButtonElement>(null);
   const editReturnFocus = useRef(false);
+  const savedEditFocus = useRef<{
+    entryId: string;
+    date: string;
+    timeZone: string;
+  }>(undefined);
+
+  const restoreFocusAfterRefresh = useCallback(
+    (date: string | undefined, timeZone: string) => {
+      const pending = savedEditFocus.current;
+      savedEditFocus.current = undefined;
+      const placeholder = heading.current;
+      if (
+        !pending ||
+        date !== pending.date ||
+        timeZone !== pending.timeZone ||
+        placeholder?.ownerDocument.activeElement !== placeholder
+      )
+        return;
+      history.current
+        ?.querySelector<HTMLButtonElement>(
+          `[data-edit-entry-id="${pending.entryId}"]:enabled`,
+        )
+        ?.focus();
+    },
+    [],
+  );
 
   useEffect(() => {
     if (edit?.open || status !== "available" || !editReturnFocus.current)
@@ -81,16 +114,26 @@ export function HistoryPanel({
   function finishEdit(message: string) {
     if (!edit) return;
     setEditConfirmation(message);
+    // Refresh removes the original control. Use the heading until History
+    // renders the matching Time Entry again.
     editTrigger.current = null;
     closeEdit(false);
-    store.setState(({ historyDate, historyReset, historyRevision }) => ({
-      historyDate:
-        historyDate ??
-        (edit.reset === historyReset && edit.timeZone === timeZone
-          ? { date: edit.date, timeZone }
-          : undefined),
+    const { historyDate, historyReset, historyRevision } = store.getState();
+    const refreshDate =
+      historyDate ??
+      (edit.reset === historyReset && edit.timeZone === timeZone
+        ? { date: edit.date, timeZone }
+        : undefined);
+    if (
+      refreshDate?.date === edit.date &&
+      refreshDate.timeZone === edit.timeZone
+    ) {
+      savedEditFocus.current = { entryId: edit.entry.entryId, ...refreshDate };
+    }
+    store.setState({
+      historyDate: refreshDate,
       historyRevision: historyRevision + 1,
-    }));
+    });
   }
 
   const deleteTrigger = useRef<HTMLButtonElement>(null);
@@ -109,11 +152,15 @@ export function HistoryPanel({
     <section
       aria-labelledby="history-heading"
       className="min-w-0 space-y-3 rounded-lg border border-input p-4"
+      ref={history}
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <h3
           className="font-semibold"
           id="history-heading"
+          onBlur={() => {
+            savedEditFocus.current = undefined;
+          }}
           ref={heading}
           tabIndex={-1}
         >
@@ -181,6 +228,7 @@ export function HistoryPanel({
         }}
         heading={heading}
         key={timeZone}
+        onRefreshSettled={restoreFocusAfterRefresh}
         signal={signal}
         store={store}
         timeZone={timeZone}
@@ -208,11 +256,13 @@ function HistoryContents({
   editPending,
   openEdit,
   heading,
+  onRefreshSettled,
   signal,
   store,
   timeZone,
 }: {
   heading: RefObject<HTMLHeadingElement | null>;
+  onRefreshSettled: (date: string | undefined, timeZone: string) => void;
   signal: AbortSignal;
   store: TrackingStore;
   timeZone: string;
@@ -222,6 +272,10 @@ function HistoryContents({
     store,
     timeZone,
   );
+
+  useEffect(() => {
+    if (day || failed) onRefreshSettled(day?.date, timeZone);
+  }, [day, failed, onRefreshSettled, timeZone]);
 
   return (
     <>
@@ -461,6 +515,7 @@ function HistoryDayView({
                 <Button
                   aria-haspopup="dialog"
                   aria-label={`Edit ${timeEntry.description || "Time Entry"}`}
+                  data-edit-entry-id={timeEntry.entryId}
                   disabled={Boolean(
                     editPending && editPending !== timeEntry.entryId,
                   )}

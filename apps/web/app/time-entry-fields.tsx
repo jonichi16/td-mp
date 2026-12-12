@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import { Input } from "../components/ui/input";
 import type { ApiProblemError, FieldError } from "../lib/api";
 import { localDateTime } from "../lib/time-entry";
@@ -12,6 +12,39 @@ export type EndpointDraft = {
 export type Draft = Record<Endpoint, EndpointDraft>;
 export type EndpointErrors = Partial<Record<Endpoint, string>>;
 export const endpoints = ["start", "end"] as const;
+
+export function useTimeEntryFeedbackFocus(
+  enabled: boolean,
+  draft: Partial<Draft> | undefined,
+) {
+  const form = useRef<HTMLFormElement>(null);
+  const submitButton = useRef<HTMLButtonElement>(null);
+  const focusTarget = useRef<Endpoint | "submit">(undefined);
+
+  function focusAfterFeedback() {
+    const target = focusTarget.current;
+    if (!enabled || !target) return false;
+    const field =
+      target !== "submit" && draft?.[target]?.choices
+        ? `${target}-offset`
+        : target;
+    const element =
+      target === "submit"
+        ? submitButton.current
+        : form.current?.querySelector<HTMLElement>(`[name="${field}"]`);
+    if (!element?.isConnected || element.matches(":disabled")) return false;
+    element.focus();
+    if (element.ownerDocument.activeElement !== element) return false;
+    focusTarget.current = undefined;
+    return true;
+  }
+
+  useLayoutEffect(() => {
+    focusAfterFeedback();
+  });
+
+  return { form, submitButton, focusTarget, focusAfterFeedback };
+}
 
 export function TimeField({
   draft,

@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  type FormEvent,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type FormEvent, useId, useState } from "react";
 import { useStore } from "zustand";
 import { Button } from "../components/ui/button";
 import {
@@ -19,6 +13,7 @@ import { Input } from "../components/ui/input";
 import { ApiProblemError } from "../lib/api";
 import {
   editTimeEntry,
+  type LocalTimeEndpoint,
   readTimeEntry,
   type TimeEntry,
   type TimeEntryChanges,
@@ -36,10 +31,10 @@ import {
   problemFeedback,
   TimeField,
   updateChoices,
+  useTimeEntryFeedbackFocus,
 } from "./time-entry-fields";
 import type { EditSubmission, TrackingStore } from "./tracking-store";
 
-type FocusTarget = Endpoint | "submit";
 type EditDraft = Partial<Record<Endpoint, EndpointDraft>>;
 
 const actionLabels = {
@@ -82,9 +77,11 @@ export function EditTimeEntry({
   const zoneChanged = draftZone !== timeZone;
 
   const descriptionId = useId();
-  const form = useRef<HTMLFormElement>(null);
-  const submitButton = useRef<HTMLButtonElement>(null);
-  const focusTarget = useRef<FocusTarget>(undefined);
+  const { form, submitButton, focusTarget, focusAfterFeedback } =
+    useTimeEntryFeedbackFocus(
+      open && !busy && status === "available",
+      zoneChanged ? undefined : values,
+    );
   const originalTimes = {
     start: storedTimeDraft(base.startAt, timeZone),
     end: storedTimeDraft(base.endAt, timeZone),
@@ -95,28 +92,6 @@ export function EditTimeEntry({
     if (!draft) return originalTimes[field];
     return zoneChanged ? { value: draft.value } : draft;
   }
-
-  function focusAfterFeedback() {
-    const target = focusTarget.current;
-    if (!target || !open || busy || status !== "available") return false;
-    const name =
-      target !== "submit" && !zoneChanged && values[target]?.choices
-        ? `${target}-offset`
-        : target;
-    const element =
-      target === "submit"
-        ? submitButton.current
-        : form.current?.querySelector<HTMLElement>(`[name="${name}"]`);
-    if (!element?.isConnected || element.matches(":disabled")) return false;
-    element.focus();
-    if (element.ownerDocument.activeElement !== element) return false;
-    focusTarget.current = undefined;
-    return true;
-  }
-
-  useLayoutEffect(() => {
-    focusAfterFeedback();
-  });
 
   function acknowledgeZone() {
     if (!zoneChanged) return;
@@ -129,7 +104,7 @@ export function EditTimeEntry({
   }
 
   function buildChanges() {
-    const changes: TimeEntryChanges = {};
+    const changedTimes: Partial<Record<Endpoint, LocalTimeEndpoint>> = {};
     const errors: EndpointErrors = {};
     for (const field of endpoints) {
       if (!values[field]) continue;
@@ -144,7 +119,7 @@ export function EditTimeEntry({
         payload.localDateTime !== original.value ||
         (payload.offset && payload.offset !== original.offset)
       ) {
-        changes[field] = payload;
+        changedTimes[field] = payload;
       }
     }
     if (errors.start || errors.end) {
@@ -153,7 +128,10 @@ export function EditTimeEntry({
       setFeedback("Check the marked fields.");
       return;
     }
-    if (changes.start || changes.end) changes.timeZone = timeZone;
+    const { start, end } = changedTimes;
+    const changes: TimeEntryChanges = {};
+    if (start) changes.endpoints = { timeZone, start, end };
+    else if (end) changes.endpoints = { timeZone, end };
     if (
       description !== undefined &&
       (description || null) !== base.description
@@ -220,8 +198,8 @@ export function EditTimeEntry({
   function rebaseDraft(current: TimeEntry, changes: TimeEntryChanges) {
     setBase(current);
     setValues((previous) => ({
-      start: changes.start ? previous.start : undefined,
-      end: changes.end ? previous.end : undefined,
+      start: changes.endpoints?.start ? previous.start : undefined,
+      end: changes.endpoints?.end ? previous.end : undefined,
     }));
     if (changes.description === undefined) setDescription(undefined);
   }
@@ -239,7 +217,10 @@ export function EditTimeEntry({
 
     const current =
       pending?.phase === "changed" ? pending.current : (pending?.entry ?? base);
-    if (pending?.changes.timeZone && pending.changes.timeZone !== timeZone) {
+    if (
+      pending?.changes.endpoints &&
+      pending.changes.endpoints.timeZone !== timeZone
+    ) {
       acknowledgeZone();
       rebaseDraft(current, pending.changes);
       store.setState({ editSubmission: undefined });
@@ -251,7 +232,7 @@ export function EditTimeEntry({
     acknowledgeZone();
     const changes = pending?.changes ?? buildChanges();
     if (!changes) return;
-    if (Object.keys(changes).length === 0) {
+    if (!changes.endpoints && changes.description === undefined) {
       onClose(false);
       return;
     }
@@ -516,15 +497,16 @@ function matchesChanges(
   if (current.description !== expectedDescription) return false;
   return endpoints.every((field) => {
     const key = field === "start" ? "startAt" : "endAt";
-    const change = changes[field];
-    if (!change || !changes.timeZone) return current[key] === entry[key];
+    const times = changes.endpoints;
+    const change = times?.[field];
+    if (!change) return current[key] === entry[key];
     // Changed endpoints are submitted to the second. Avoid rounding away a
     // different value at PostgreSQL's microsecond precision.
     if (/\.\d*[1-9]\d*Z$/.test(current[key])) return false;
-    const local = localTime(current[key], changes.timeZone);
+    const local = storedTimeDraft(current[key], times.timeZone);
     return (
-      local.localDateTime === change.localDateTime &&
-      (!change.offset || local.offset === change.offset)
+      local.value === change.localDateTime &&
+      (change.offset ? local.offset === change.offset : !local.choices)
     );
   });
 }

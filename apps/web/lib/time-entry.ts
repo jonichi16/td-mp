@@ -3,20 +3,21 @@ import { ApiProblemError, api, readProblem } from "./api";
 
 export const localDateTime = z.iso.datetime({ local: true, precision: 0 });
 
-type Endpoint = { localDateTime: string; offset?: string };
+export type LocalTimeEndpoint = { localDateTime: string; offset?: string };
 
 export type AddTimeEntry = {
   actionId: string;
   timeZone: string;
-  start: Endpoint;
-  end: Endpoint;
+  start: LocalTimeEndpoint;
+  end: LocalTimeEndpoint;
   description?: string;
 };
 
 export type TimeEntryChanges = {
-  timeZone?: string;
-  start?: Endpoint;
-  end?: Endpoint;
+  endpoints?: { timeZone: string } & (
+    | { start: LocalTimeEndpoint; end?: LocalTimeEndpoint }
+    | { start?: LocalTimeEndpoint; end: LocalTimeEndpoint }
+  );
   description?: string | null;
 };
 
@@ -56,16 +57,20 @@ export async function readTimeEntry(entryId: string, signal: AbortSignal) {
 
 export async function editTimeEntry(
   { entryId, etag }: TimeEntry,
-  changes: TimeEntryChanges,
+  { endpoints, description }: TimeEntryChanges,
   csrf: string,
   signal: AbortSignal,
 ) {
   const response = await api
-    .patch<unknown>(`/time-entries/${entryId}`, changes, {
-      headers: { "X-CSRF-TOKEN": csrf, "If-Match": etag },
-      signal,
-      timeout: 15_000,
-    })
+    .patch<unknown>(
+      `/time-entries/${entryId}`,
+      { ...endpoints, description },
+      {
+        headers: { "X-CSRF-TOKEN": csrf, "If-Match": etag },
+        signal,
+        timeout: 15_000,
+      },
+    )
     .catch(throwTimeEntryError);
   const edited = confirmedEntry(entryId, response.data, response.headers.etag);
   if (edited.etag === etag) {

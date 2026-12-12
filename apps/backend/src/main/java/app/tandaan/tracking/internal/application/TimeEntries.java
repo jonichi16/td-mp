@@ -14,6 +14,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -54,10 +55,7 @@ public class TimeEntries {
         }
 
         var draft = input.get();
-        var zone = accounts.lockSavedTimeZone();
-        if (!zone.getId().equals(draft.timeZone())) {
-            throw new TimeZoneChanged(zone.getId());
-        }
+        var zone = requireSavedTimeZone(draft.timeZone());
 
         var errors = new ArrayList<FieldError>();
         var start = resolve(draft.start(), zone, "/start", errors);
@@ -83,18 +81,15 @@ public class TimeEntries {
         var draft = input.get();
         var start = entry.startAt();
         var end = entry.endAt();
-        if (draft.start() != null || draft.end() != null) {
-            var zone = accounts.lockSavedTimeZone();
-            if (!zone.getId().equals(draft.timeZone())) {
-                throw new TimeZoneChanged(zone.getId());
-            }
-
+        var times = draft.endpoints();
+        if (times != null) {
+            var zone = requireSavedTimeZone(times.timeZone());
             var errors = new ArrayList<FieldError>();
-            if (draft.start() != null) {
-                start = resolve(draft.start(), zone, "/start", errors);
+            if (times.start() != null) {
+                start = resolve(times.start(), zone, "/start", errors);
             }
-            if (draft.end() != null) {
-                end = resolve(draft.end(), zone, "/end", errors);
+            if (times.end() != null) {
+                end = resolve(times.end(), zone, "/end", errors);
             }
             if (!errors.isEmpty()) {
                 throw new ValidationFailed(List.copyOf(errors));
@@ -124,6 +119,14 @@ public class TimeEntries {
             throw new StaleEntry();
         }
         return entry;
+    }
+
+    private ZoneId requireSavedTimeZone(String timeZone) {
+        var savedZone = accounts.lockSavedTimeZone();
+        if (!savedZone.getId().equals(timeZone)) {
+            throw new TimeZoneChanged(savedZone.getId());
+        }
+        return savedZone;
     }
 
     private void checkInterval(UUID accountId, Instant start, Instant end, UUID excludedEntry) {
@@ -186,8 +189,16 @@ public class TimeEntries {
 
     public record ManualEntry(String timeZone, Endpoint start, Endpoint end, String description) {}
 
-    public record EntryChanges(String timeZone, Endpoint start, Endpoint end,
-                               boolean replaceDescription, String description) {}
+    public record EntryChanges(EndpointChanges endpoints, boolean replaceDescription, String description) {}
+
+    public record EndpointChanges(String timeZone, Endpoint start, Endpoint end) {
+        public EndpointChanges {
+            Objects.requireNonNull(timeZone);
+            if (start == null && end == null) {
+                throw new IllegalArgumentException("An endpoint change must include a start or end.");
+            }
+        }
+    }
 
     public record Endpoint(String localDateTime, String offset) {}
 

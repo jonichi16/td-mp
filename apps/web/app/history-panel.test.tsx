@@ -795,6 +795,9 @@ test("edits the whole Time Entry from a clipped portion and reloads the selected
   fireEvent.click(dialog.getByRole("button", { name: "Save Time Entry" }));
   expect(await history.findByText("Time Entry saved.")).toBeVisible();
   expect(await history.findAllByText("00:00:02")).toHaveLength(2);
+  expect(
+    history.getByRole("button", { name: "Edit Time Entry" }),
+  ).toHaveFocus();
 });
 
 test.each(["matching", "changed", "retry"] as const)(
@@ -1050,3 +1053,73 @@ test("keeps edit fields after interval validation and a saved-zone change", asyn
   expect(await history.findByText("Time Entry saved.")).toBeVisible();
   expect(writes).toBe(3);
 });
+
+test.each([
+  { stale: true, currentStart: "2025-11-02T05:30:00Z", outcome: "stale edit" },
+  {
+    stale: false,
+    currentStart: "2025-11-02T06:30:00Z",
+    outcome: "lost response",
+  },
+])(
+  "requires review of an unspecified repeated occurrence after a $outcome",
+  async ({ stale, currentStart }) => {
+    const timeZone = "America/New_York";
+    const startAt = "2025-11-02T04:00:00Z";
+    const endAt = "2025-11-02T07:30:00Z";
+    const timeEntry = { ...portion.timeEntry, startAt, endAt };
+    const current = {
+      ...timeEntry,
+      startAt: currentStart,
+      etag: '"2"',
+    };
+    const view = renderTracking(
+      async (config) => {
+        const page = emptyPage(config.params.through ?? "2025-11-02");
+        page.timeZone = timeZone;
+        page.days[0] = {
+          date: page.days[0].date,
+          totalMicros: 12_600_000_000,
+          portions: [
+            { startAt, endAt, durationMicros: 12_600_000_000, timeEntry },
+          ],
+        };
+        return response(config, page);
+      },
+      undefined,
+      timeZone,
+      async (config) => {
+        if (config.method === "get") {
+          return {
+            ...response(config, current),
+            headers: { etag: current.etag },
+          };
+        }
+        expect(JSON.parse(config.data)).toEqual({
+          timeZone,
+          start: { localDateTime: "2025-11-02T01:30:00" },
+        });
+        if (stale) throw entryProblem(config, 412, "stale-time-entry");
+        throw new Error("Validation response was interrupted");
+      },
+    );
+    const history = within(
+      await view.findByRole("region", { name: "History" }),
+    );
+    fireEvent.click(
+      await history.findByRole("button", { name: "Edit Reading" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Edit Time Entry" }),
+    );
+    fireEvent.change(dialog.getByLabelText("Start", { exact: true }), {
+      target: { value: "2025-11-02T01:30" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Save Time Entry" }));
+    expect(
+      await screen.findByRole("button", {
+        name: "Save against current version",
+      }),
+    ).toBeVisible();
+  },
+);

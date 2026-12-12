@@ -8,6 +8,7 @@ import static app.tandaan.tracking.internal.web.TrackingRequests.requiredText;
 import app.tandaan.tracking.internal.application.TimeEntries;
 import app.tandaan.tracking.internal.application.TimeEntries.AddReceipt;
 import app.tandaan.tracking.internal.application.TimeEntries.Endpoint;
+import app.tandaan.tracking.internal.application.TimeEntries.EndpointChanges;
 import app.tandaan.tracking.internal.application.TimeEntries.EntryChanges;
 import app.tandaan.tracking.internal.application.TimeEntries.ManualEntry;
 import app.tandaan.tracking.internal.application.TimeEntries.TimeEntry;
@@ -124,12 +125,11 @@ class TimeEntryController {
         if (!editStart && !editEnd && !editDescription) {
             throw new MalformedRequest();
         }
-        return new EntryChanges(
-            editStart || editEnd ? requiredText(input.path("timeZone")) : null,
+        var endpoints = editStart || editEnd ? new EndpointChanges(
+            requiredText(input.path("timeZone")),
             editStart ? endpoint(input.path("start")) : null,
-            editEnd ? endpoint(input.path("end")) : null,
-            editDescription,
-            optionalText(input.path("description")));
+            editEnd ? endpoint(input.path("end")) : null) : null;
+        return new EntryChanges(endpoints, editDescription, optionalText(input.path("description")));
     }
 
     private static Endpoint endpoint(JsonNode input) {
