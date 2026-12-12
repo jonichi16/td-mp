@@ -137,7 +137,9 @@ export function TimeZoneForm({
         </p>
       )}
       {formError && <p role="alert">{formError}</p>}
-      {saveResult === "confirmed" && <p role="status">Time zone saved.</p>}
+      {savedTimeZone !== undefined && saveResult === "confirmed" && (
+        <p role="status">Time zone saved.</p>
+      )}
       <Button type="submit" disabled={pending}>
         {pending ? "Saving time zone…" : "Save time zone"}
       </Button>
